@@ -93,6 +93,7 @@ go_test(
         "sweep_test.go",
         "testmain_integration_test.go",
         "testmain_test.go",
+        "unresolved_own_port_test.go",
     ],
     embed = [":doltserver"],
     deps = [

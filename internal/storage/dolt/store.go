@@ -1896,20 +1896,12 @@ func applyConfigDefaults(cfg *Config) {
 		cfg.Remote = "origin"
 	}
 
-	// Server connection defaults (applied in server mode; embedded mode bypasses TCP)
-	if cfg.ServerSocket == "" {
-		cfg.ServerSocket = os.Getenv("BEADS_DOLT_SERVER_SOCKET")
+	// Server endpoint (socket, host, port, test-mode guard): the one authority
+	// for the port a process dials, shared with ResolveServerEndpoint
+	// (bda-zqw7, ADR-0005).
+	if applyServerEndpointDefaults(cfg) {
+		announceRemotePortDefault(cfg)
 	}
-	if cfg.ServerHost == "" {
-		// Host resolution: BEADS_DOLT_SERVER_HOST env > default 127.0.0.1.
-		if h := os.Getenv("BEADS_DOLT_SERVER_HOST"); h != "" {
-			cfg.ServerHost = h
-		} else {
-			cfg.ServerHost = "127.0.0.1"
-		}
-	}
-	ResolveServerPort(cfg)
-	applyTestModePortGuard(cfg)
 	if cfg.ServerUser == "" {
 		cfg.ServerUser = "root"
 	}
@@ -1939,6 +1931,23 @@ func applyConfigDefaults(cfg *Config) {
 // (applyTestModePortGuard) is not part of the rule, so a dial target computed
 // outside New never carries its port 1.
 func ResolveServerPort(cfg *Config) {
+	if resolveServerPort(cfg) {
+		announceRemotePortDefault(cfg)
+	}
+}
+
+// announceRemotePortDefault prints the notice for a remote host that got the
+// shared-server port default because nothing named a port.
+func announceRemotePortDefault(cfg *Config) {
+	fmt.Fprintf(os.Stderr, "Info: no Dolt port configured for remote server %s — defaulting to %d (echo <port> > .beads/dolt-server.port to override)\n",
+		cfg.ServerHost, cfg.ServerPort)
+}
+
+// resolveServerPort is ResolveServerPort without the notice: it reports
+// whether the remote shared-server default was applied, so the endpoint
+// authority (ResolveServerEndpoint, ADR-0005) can report it and the caller
+// decides whether to print it.
+func resolveServerPort(cfg *Config) (remoteDefaulted bool) {
 	// Port resolution: caller-preset explicit ServerPort > BEADS_DOLT_SERVER_PORT
 	// env (or legacy BEADS_DOLT_PORT) > metadata config > default.
 	if cfg.ServerPort != 0 && cfg.ServerPortSource == doltserver.PortSourceUnset {
@@ -1997,12 +2006,12 @@ func ResolveServerPort(cfg *Config) {
 	if cfg.ServerPort == 0 && cfg.ServerSocket == "" && !configfile.BdRunsServerAt(cfg.ServerHost) &&
 		os.Getenv("BEADS_TEST_MODE") != "1" {
 		cfg.ServerPort = doltserver.DefaultSharedServerPort
-		fmt.Fprintf(os.Stderr, "Info: no Dolt port configured for remote server %s — defaulting to %d (echo <port> > .beads/dolt-server.port to override)\n",
-			cfg.ServerHost, cfg.ServerPort)
+		remoteDefaulted = true
 	}
 	// Port 0 means "not yet resolved" — auto-start (EnsureRunning) will
 	// allocate an ephemeral port. Don't default to 3307 as that caused
 	// cross-project data leakage (GH#2098, GH#2372).
+	return remoteDefaulted
 }
 
 // applyTestModePortGuard is New's BEADS_TEST_MODE guard, applied after the
@@ -2014,11 +2023,49 @@ func ResolveServerPort(cfg *Config) {
 // generalized via isProductionPort so cities using non-3307 ports
 // (BEADS_PRODUCTION_PORT or dolt-server.port) are covered too.
 func applyTestModePortGuard(cfg *Config) {
-	if os.Getenv("BEADS_TEST_MODE") == "1" {
-		if cfg.ServerPort == 0 || isProductionPort(cfg) {
-			cfg.ServerPort = 1
-		}
+	if os.Getenv("BEADS_TEST_MODE") == "1" && cfg.ServerPort == 0 {
+		cfg.ServerPort = 1
 	}
+	applyTestModeProductionPortGuard(cfg)
+}
+
+// applyTestModeProductionPortGuard is the production half of
+// applyTestModePortGuard, the one test-mode safety rule (ADR-0005): under
+// BEADS_TEST_MODE=1 a production port (isProductionPort) becomes port 1, so
+// nothing dials production. It leaves port 0 alone. New also turns 0 into 1
+// (applyTestModePortGuard) because it dials whatever it is handed; a
+// consumer of ResolveDialEndpoint instead refuses an unresolved port 0
+// itself (ErrUnresolvedServerPort, the "pin its port" advice) or falls back
+// to the server bd would start, and dials nothing (bd-7pkvvd), exactly as
+// New does outside test mode.
+func applyTestModeProductionPortGuard(cfg *Config) {
+	if os.Getenv("BEADS_TEST_MODE") == "1" && cfg.ServerPort != 0 && isProductionPort(cfg) {
+		cfg.ServerPort = 1
+	}
+}
+
+// TestModeDialPort is applyTestModeProductionPortGuard for a port a caller
+// predicted itself, without the endpoint authority (bd bootstrap's clone port
+// for a fresh clone, whose metadata.json is not written yet): under
+// BEADS_TEST_MODE=1 a production port becomes 1, the port New dials in its
+// place, and 0 stays 0 for the caller to refuse. Outside test mode it returns
+// port unchanged (bda-vngi).
+func TestModeDialPort(beadsDir string, port int) int {
+	cfg := &Config{BeadsDir: beadsDir, ServerPort: port}
+	applyTestModeProductionPortGuard(cfg)
+	return cfg.ServerPort
+}
+
+// TestModeStorePort is New's whole BEADS_TEST_MODE guard
+// (applyTestModePortGuard) for a port a caller resolved for beadsDir's own
+// server: under BEADS_TEST_MODE=1 a production port and an unresolved 0 both
+// become 1, the port New dials in their place. Outside test mode it returns
+// port unchanged. bd dolt status reports it as the expected port of bd's own
+// server, so the report is the port the data path dials (bda-zqw7 run 7).
+func TestModeStorePort(beadsDir string, port int) int {
+	cfg := &Config{BeadsDir: beadsDir, ServerPort: port}
+	applyTestModePortGuard(cfg)
+	return cfg.ServerPort
 }
 
 // ErrTestModeProductionPort is wrapped by TestModeRefusesPort's refusal.

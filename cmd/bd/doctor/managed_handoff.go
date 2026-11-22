@@ -26,6 +26,7 @@ func CheckManagedHandoffPort(repoPath string) DoctorCheck {
 		}
 	}
 
+	// ADR-0005 kept: this check inspects the local port FILE itself, not the port the data path dials.
 	localPort := doltserver.ReadPortFile(beadsDir)
 	if localPort == 0 {
 		return DoctorCheck{

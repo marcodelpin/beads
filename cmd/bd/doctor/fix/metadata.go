@@ -424,7 +424,7 @@ func reconcileAuthoritativeServerMetadata(cfg *configfile.Config, databases []se
 func inspectServerMetadataDatabases(beadsDir string, cfg *configfile.Config) ([]serverDatabaseMetadata, error) {
 	// The catalog read is of the server the store dials, so the guard below
 	// and the dial take one endpoint (doltserver.ResolveEndpoint).
-	ep := doltserver.ResolveEndpoint(beadsDir, cfg)
+	ep := dolt.ResolveDialEndpoint(beadsDir, cfg)
 	// With no address there is no server catalog to read: never dial
 	// 127.0.0.1:0. When a bd command will start the workspace's own server,
 	// its databases are the ones in the data directory that server will

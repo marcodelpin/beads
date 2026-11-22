@@ -1891,7 +1891,7 @@ func bootstrapServerEndpoint(beadsDir string, cfg *configfile.Config) bootstrapS
 }
 
 // bootstrapEndpoint is the endpoint later commands in beadsDir resolve for
-// cfg (doltserver.ResolveEndpoint), read under the configuration they load
+// cfg (dolt.ResolveDialEndpoint, ADR-0005), read under the configuration they load
 // (config.WithBeadsDir), as bootstrapServerEndpoint reads its fields. Bootstrap
 // asks it only when no port is resolved: whether bd starts the workspace's
 // own server on the next open (Endpoint.BDStartsServer), and what to say
@@ -1900,7 +1900,7 @@ func bootstrapEndpoint(beadsDir string, cfg *configfile.Config) doltserver.Endpo
 	var ep doltserver.Endpoint
 	// A config file that does not load fails the same way for later
 	// commands, which run with what did load.
-	_ = config.WithBeadsDir(beadsDir, func() { ep = doltserver.ResolveEndpoint(beadsDir, cfg) })
+	_ = config.WithBeadsDir(beadsDir, func() { ep = dolt.ResolveDialEndpoint(beadsDir, cfg) })
 	return ep
 }
 
@@ -1961,8 +1961,28 @@ func serverDialEndpoint(cfg *configfile.Config, port int) bootstrapServerProbeCo
 // Otherwise, when nothing names a port it is 0, never the default 3307:
 // later commands dial no such port. They start bd's own server on a port of
 // its choosing, or refuse until the port is pinned (bootstrapUnresolvedServer).
+//
+// Under BEADS_TEST_MODE=1 every branch ends in the store's production-port
+// guard (dolt.TestModeDialPort, the guard dolt.ResolveDialEndpoint applies):
+// a production port becomes 1, the port the data path dials in its place, so
+// the probe, the existing-project refusal and DOLT_CLONE never name or dial
+// it; 0 stays 0 (bda-vngi).
 func serverClonePort(beadsDir string, cfg *configfile.Config) int {
+	return dolt.TestModeDialPort(beadsDir, serverClonePortUnguarded(beadsDir, cfg))
+}
+
+// serverClonePortUnguarded is serverClonePort before the test-mode guard.
+func serverClonePortUnguarded(beadsDir string, cfg *configfile.Config) int {
 	var dial *doltserver.Config
+	// ADR-0005 kept: DialConfig first, then the fresh-clone ranks of cfg's
+	// metadata (which DialConfig cannot see before finalizeSyncedBootstrap
+	// writes it, including the external-host 3307 default the file will
+	// trigger), and the authority (dolt.ResolveDialEndpoint) for a port
+	// nothing named. Outside test mode each branch predicts the port the
+	// store resolves once the file exists; the authority alone would read
+	// the not-yet-written metadata. The test-mode guard these branches skip
+	// is applied by serverClonePort, so under BEADS_TEST_MODE=1 the result is
+	// the port the store dials too (bda-vngi).
 	// A config file that does not load fails the same way for later
 	// commands, which run with what did load.
 	_ = config.WithBeadsDir(beadsDir, func() { dial = doltserver.DialConfig(beadsDir) })
@@ -1979,6 +1999,14 @@ func serverClonePort(beadsDir string, cfg *configfile.Config) int {
 				return configfile.DefaultDoltServerPort
 			}
 		}
+	}
+	if dial.Port == 0 && cfg != nil {
+		// No source named a port: apply the store's port rule on top, the
+		// remote shared-server default included, so the clone dials the port
+		// later commands dial (endpoint authority, ADR-0005, bda-zqw7).
+		port := 0
+		_ = config.WithBeadsDir(beadsDir, func() { port = dolt.ResolveDialEndpoint(beadsDir, cfg).Port })
+		return port
 	}
 	return dial.Port
 }
@@ -2022,6 +2050,13 @@ func initServerClonePortAndSource(beadsDir string, cfg *configfile.Config) (int,
 	if cfg != nil {
 		host = cfg.GetDoltServerHost()
 	}
+	// ADR-0005 kept: no ServerHost on storeCfg, so the remote shared-server
+	// default never supplies a clone port. With no port named for a host bd
+	// does not run (the IPv6 loopback, a remote --server-host) the clone
+	// refuses with the "pin its port" advice (initServerCloneEndpoint) and
+	// dials nothing, where init's store would dial the fork default 3308:
+	// a refusal, never a port other than the store's (bda-zqw7 run 5,
+	// TestInitCloneRemoteHostOwnership, TestInitIPv6LoopbackRemoteWithNoPortAsksForThePort).
 	storeCfg := &dolt.Config{BeadsDir: beadsDir}
 	if cfg != nil && cfg.DoltServerPort > 0 {
 		storeCfg.ServerPort, storeCfg.ServerPortSource = cfg.DoltServerPort, doltserver.PortSourceCallerExplicit

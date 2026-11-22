@@ -3731,8 +3731,10 @@ func TestReachabilityCheck(t *testing.T) {
 
 // TestUnresolvedPortAdvice pins the advice for a server no port source names:
 // pin its port, for a server bd does not run, at the IPv6 loopback in either
-// spelling or on another machine, and none, so the caller's own stands, for a
-// host where bd runs its own server and its start resolves the port.
+// spelling or on another machine. For a host where bd runs its own server it
+// is "": the advice there follows the mode, so it is the endpoint's
+// (Endpoint.NoPortAdvice, pinned by TestEndpointNoPortAdviceFollowsTheMode;
+// bda-zqw7 run 9).
 func TestUnresolvedPortAdvice(t *testing.T) {
 	for _, host := range []string{"::1", "[::1]", "10.0.0.5", "db.example.com"} {
 		want := "bd does not manage the Dolt server at " + host +
@@ -3743,7 +3745,7 @@ func TestUnresolvedPortAdvice(t *testing.T) {
 	}
 	for _, host := range []string{"", "127.0.0.1", "localhost", "0.0.0.0"} {
 		if got := UnresolvedPortAdvice(host); got != "" {
-			t.Errorf("UnresolvedPortAdvice(%q) = %q, want none for a server bd runs", host, got)
+			t.Errorf("UnresolvedPortAdvice(%q) = %q, want \"\" for a server bd runs (the endpoint words it)", host, got)
 		}
 	}
 }

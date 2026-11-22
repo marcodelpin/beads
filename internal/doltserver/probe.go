@@ -1,8 +1,12 @@
 package doltserver
 
 import (
+	"fmt"
 	"net"
+	"strings"
 	"time"
+
+	"github.com/steveyegge/beads/internal/remedy"
 )
 
 // DrainAndCloseProbe drains the MySQL handshake greeting (if any) from conn
@@ -46,7 +50,16 @@ func DrainAndCloseProbe(conn net.Conn) bool {
 // nil, greeted reports whether a MySQL handshake greeting was observed
 // before the probe connection closed — a dial-succeeded-but-mute server
 // (TCP accepting, MySQL engine not yet writing) reports greeted == false.
+//
+// A TCP address at port 0 names no server (no port source resolved one): it is
+// refused with ErrUnresolvedPort and nothing is dialled, whichever caller
+// forgot to check the port first (bda-zqw7 run 8).
 func ProbeSQLServer(network, addr string, timeout time.Duration) (greeted bool, err error) {
+	if strings.HasPrefix(network, "tcp") {
+		if host, port, splitErr := net.SplitHostPort(addr); splitErr == nil && port == "0" {
+			return false, fmt.Errorf("%w (host %s): nothing dialled", ErrUnresolvedPort, remedy.PrintedValue(host))
+		}
+	}
 	conn, dialErr := net.DialTimeout(network, addr, timeout)
 	if dialErr != nil {
 		return false, dialErr

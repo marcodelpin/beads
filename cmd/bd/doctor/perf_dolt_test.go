@@ -14,6 +14,7 @@ import (
 
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
+	"github.com/steveyegge/beads/internal/storage/dolt"
 	"github.com/steveyegge/beads/internal/testutil"
 )
 
@@ -239,6 +240,46 @@ func TestRunDoltPerformanceDiagnosticsUnresolvedPort(t *testing.T) {
 				if strings.Contains(err.Error(), banned) {
 					t.Errorf("error contains %q:\n%v", banned, err)
 				}
+			}
+		})
+	}
+}
+
+// TestRunDoltPerformanceDiagnosticsOwnServerNoPort pins bd doctor --perf for
+// a server-mode workspace at bd's own host (127.0.0.1, localhost, 0.0.0.0)
+// with no port file and no port setting: bd's own server is not running and
+// no port is known. Nothing is dialled and the error gives the endpoint's
+// advice (doltserver.Endpoint.NoPortAdvice, bda-zqw7 run 9). Before bda-zqw7 run 8 it probed
+// host:0 and printed "dolt sql-server is not running on 127.0.0.1:0".
+func TestRunDoltPerformanceDiagnosticsOwnServerNoPort(t *testing.T) {
+	var dialled []string
+	orig := perfServerProbe
+	perfServerProbe = func(network, addr string, timeout time.Duration) (bool, error) {
+		dialled = append(dialled, network+" "+addr)
+		return orig(network, addr, timeout)
+	}
+	t.Cleanup(func() { perfServerProbe = orig })
+	for _, host := range []string{"127.0.0.1", "localhost", "0.0.0.0"} {
+		t.Run(host, func(t *testing.T) {
+			dialled = nil
+			tmpDir := perfServerWorkspaceOn(t, host, 0)
+			_, err := RunDoltPerformanceDiagnostics(tmpDir, false)
+			if err == nil {
+				t.Fatalf("performance diagnostics succeeded with no port for bd's server at %s", host)
+			}
+			if len(dialled) != 0 {
+				t.Errorf("bd doctor --perf dialled %v with no port resolved", dialled)
+			}
+			want := "Dolt server not running (no port known).\n" +
+				dolt.ResolveDialEndpoint(filepath.Join(tmpDir, ".beads"), nil).NoPortAdvice()
+			if !strings.Contains(want, "bd dolt start") {
+				t.Fatalf("fixture: auto-start on, yet the advice offers no bd dolt start: %q", want)
+			}
+			if err.Error() != want {
+				t.Errorf("error = %q, want %q", err.Error(), want)
+			}
+			if strings.Contains(err.Error(), ":0") {
+				t.Errorf("error names port 0: %v", err)
 			}
 		})
 	}

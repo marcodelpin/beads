@@ -9,6 +9,7 @@ import (
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
 	"github.com/steveyegge/beads/internal/doltserver"
+	"github.com/steveyegge/beads/internal/storage/dolt"
 	"github.com/steveyegge/beads/internal/storage/domain"
 )
 
@@ -58,17 +59,28 @@ func (r *contextRepositoryImpl) Role(ctx context.Context) (string, bool, error) 
 	return string(role), ok, nil
 }
 
-func (r *contextRepositoryImpl) BackendConfig(ctx context.Context) (domain.BackendConfig, error) {
+func (r *contextRepositoryImpl) beadsConfig(ctx context.Context) *configfile.Config {
 	cfg, err := r.fsRepo.ReadBeadsConfig(ctx)
 	if err != nil || cfg == nil {
 		cfg = configfile.DefaultConfig()
+	}
+	return cfg
+}
+
+func (r *contextRepositoryImpl) BackendConfig(ctx context.Context) (domain.BackendConfig, error) {
+	cfg := r.beadsConfig(ctx)
+	serverHost := cfg.GetDoltServerHost()
+	if cfg.IsDoltServerMode() {
+		// The host the data path dials (env and 127.0.0.1 defaults applied),
+		// as the direct route of bd context reports it (bda-zqw7, ADR-0005).
+		serverHost = dolt.ResolveServerEndpoint(r.beadsDir(ctx), cfg).Host
 	}
 	return domain.BackendConfig{
 		Backend:             cfg.GetBackend(),
 		DoltMode:            cfg.GetDoltMode(),
 		Database:            cfg.GetDoltDatabase(),
 		ProjectID:           cfg.ProjectID,
-		ServerHost:          cfg.GetDoltServerHost(),
+		ServerHost:          serverHost,
 		DataDir:             cfg.GetDoltDataDir(),
 		IsServerMode:        cfg.IsDoltServerMode(),
 		IsProxiedServerMode: cfg.IsDoltProxiedServerMode(),
@@ -78,7 +90,9 @@ func (r *contextRepositoryImpl) BackendConfig(ctx context.Context) (domain.Backe
 // ServerPort is the port the store dials (doltserver.ResolveEndpoint), the
 // legacy BEADS_DOLT_PORT included, as bd context's direct route resolves it.
 func (r *contextRepositoryImpl) ServerPort(ctx context.Context) (int, error) {
-	return doltserver.ResolveEndpoint(r.beadsDir(ctx), nil).Port, nil
+	// The one endpoint authority (ADR-0005): the port the data path dials,
+	// remote shared-server default included, as the direct route reports it.
+	return dolt.ResolveDialEndpoint(r.beadsDir(ctx), r.beadsConfig(ctx)).Port, nil
 }
 
 func (r *contextRepositoryImpl) ProxiedServerRoot(ctx context.Context) (string, error) {

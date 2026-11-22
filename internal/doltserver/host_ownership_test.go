@@ -147,7 +147,7 @@ func TestEnsureRunningAdviceHostOwnership(t *testing.T) {
 				t.Errorf("externalNonLocalhostHost(host %q) ok = %v, want %v", host, ok, !bd)
 			}
 			if got := UnresolvedPortAdvice(host) == ""; got != bd {
-				t.Errorf("UnresolvedPortAdvice(%q) empty = %v, want %v", host, got, bd)
+				t.Errorf("UnresolvedPortAdvice(%q) empty (the endpoint's mode-aware advice) = %v, want %v", host, got, bd)
 			}
 			advice := UnreachableEndpointAdvice(beadsDir, host, 3307, PortSourceUnset)
 			if got := strings.Contains(advice, "Verify the external server"); got == bd {

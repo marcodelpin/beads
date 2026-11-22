@@ -1826,19 +1826,7 @@ Non-interactive mode (--non-interactive or BD_NON_INTERACTIVE=1):
 
 			// Ensure the global beads_global database exists on the shared server.
 			// This is idempotent — safe to run on every init.
-			globalHost := configfile.DefaultDoltServerHost
-			if serverHost != "" {
-				globalHost = serverHost
-			}
-			globalPort := initPort
-			if globalPort == 0 {
-				globalPort = doltserver.DefaultSharedServerPort
-			}
-			globalUser := configfile.DefaultDoltServerUser
-			if serverUser != "" {
-				globalUser = serverUser
-			}
-			if err := doltserver.EnsureGlobalDatabase(globalHost, globalPort, globalUser, ""); err != nil {
+			if err := initEnsureSharedGlobalDatabase(doltCfg, serverHost, serverUser); err != nil {
 				// A server older than bd's minimum is refused by every open,
 				// the project store's below included, so init stops here.
 				if errors.Is(err, doltversion.ErrBelowRequiredMin) {
@@ -2932,7 +2920,7 @@ Aborting.`, remedy.PrintedValue(location), prefix)
 			// For server mode, distinguish "DB exists" from "DB missing" (FR-010).
 			if cfg.IsDoltServerMode() && !localDatabaseExists {
 				host := cfg.GetDoltServerHost()
-				port := doltserver.DefaultConfig(beadsDir).Port
+				port := workspaceEndpointPort(beadsDir, cfg)
 				password := cfg.GetDoltServerPassword()
 				user := cfg.GetDoltServerUser()
 
@@ -3018,7 +3006,8 @@ Aborting.`, remedy.PrintedValue(location), prefix)
 			location := doltPath
 			if cfg.IsDoltServerMode() {
 				host := cfg.GetDoltServerHost()
-				port := doltserver.DefaultConfig(beadsDir).Port
+				// The endpoint authority (ADR-0005): the port the data path dials.
+				port := dolt.ResolveDialEndpoint(beadsDir, cfg).Port
 				location = fmt.Sprintf("dolt server at %s", doltutil.PrintedServerAddr(host, port))
 			}
 			return alreadyInitialized(`
@@ -3451,7 +3440,7 @@ func guardMissingServerDatabaseAt(beadsDir string, prefix string) error {
 		return nil
 	}
 	host := cfg.GetDoltServerHost()
-	port := doltserver.DefaultConfig(beadsDir).Port
+	port := workspaceEndpointPort(beadsDir, cfg)
 	dbName := cfg.GetDoltDatabase()
 	doltPath := doltserver.ResolveDoltDir(beadsDir)
 
@@ -4034,6 +4023,14 @@ const initCloneSocketProbeTimeout = 500 * time.Millisecond
 // store dials (initServerClonePort), as the user it presents (--server-user,
 // serverUser, over a credential command's token).
 func initCloneEndpoint(beadsDir string, cloneCfg *configfile.Config, serverUser string) doltserver.Endpoint {
+	// ADR-0005 kept: the port is initServerClonePortAndSource's, the store's
+	// rule at init's host, with no test-mode guard of its own.
+	// ResolveEndpoint supplies only user/TLS/mode. initServerCloneEndpoint's
+	// dolt.TestModeRefusesPort guards the DOLT_CLONE dial only; the clone-mode
+	// probes on this endpoint run before it and are NOT covered under
+	// BEADS_TEST_MODE=1: initRemoteCloneMode's initCloneSocketDead and
+	// initCloneServerOthersRun (initCloneProbe, doltserver.ProbeSQLServer)
+	// dial its port unguarded (bda-digh).
 	port, source := initServerClonePortAndSource(beadsDir, cloneCfg)
 	ep := doltserver.ResolveEndpoint(beadsDir, cloneCfg).AtPort(port, source)
 	if serverUser != "" {
@@ -4102,10 +4099,12 @@ func initUnresolvedClonePortAdvice(err error, externalServer bool, host string) 
 	if externalServer {
 		return externalNoPortNamedAdvice
 	}
-	if advice := doltserver.UnresolvedPortAdvice(host); advice != "" {
-		return advice + "\n"
+	// At bd's own host init's store open starts the server, and its own
+	// refusal carries the advice.
+	if configfile.BdRunsServerAt(host) {
+		return ""
 	}
-	return ""
+	return doltserver.UnresolvedPortAdvice(host) + "\n"
 }
 
 // initCloneTargetHeldError reports that the server init would clone into
@@ -4329,6 +4328,43 @@ func initStoreServerHost(serverHost string) string {
 	return configfile.DefaultDoltServerHost
 }
 
+// initEnsureSharedGlobalDatabase is bd init's CREATE DATABASE beads_global
+// in shared-server mode (doltserver.EnsureGlobalDatabase through
+// initEnsureGlobalDatabase), on the server init's store opens: serverHost
+// (--server-host) or the default host, initSharedGlobalPort's port, and
+// serverUser (--server-user) or the default user.
+func initEnsureSharedGlobalDatabase(doltCfg *dolt.Config, serverHost, serverUser string) error {
+	globalHost := configfile.DefaultDoltServerHost
+	if serverHost != "" {
+		globalHost = serverHost
+	}
+	// The port the store dials (initSharedGlobalPort), one source.
+	globalPort := initSharedGlobalPort(doltCfg)
+	globalUser := configfile.DefaultDoltServerUser
+	if serverUser != "" {
+		globalUser = serverUser
+	}
+	return initEnsureGlobalDatabase(globalHost, globalPort, globalUser, "")
+}
+
+// initEnsureGlobalDatabase is initEnsureSharedGlobalDatabase's dial. A var so
+// tests can see the endpoint init creates beads_global on without a server.
+var initEnsureGlobalDatabase = doltserver.EnsureGlobalDatabase
+
+// initSharedGlobalPort is the port bd init hands EnsureGlobalDatabase
+// (CREATE DATABASE beads_global) in shared-server mode: the port init's store
+// dials, storeCfg's (init's doltCfg, --server-port included) with the
+// endpoint defaults dolt.New applies (dolt.ApplyServerEndpointDefaults: the
+// store's port rule, the legacy BEADS_DOLT_PORT included, and the
+// BEADS_TEST_MODE guard), so beads_global is created on the server the store
+// opens and, under test mode, never on a production port (bda-zqw7 run 7).
+// It works on a copy: storeCfg is opened later as init built it.
+func initSharedGlobalPort(storeCfg *dolt.Config) int {
+	c := *storeCfg
+	dolt.ApplyServerEndpointDefaults(&c)
+	return c.ServerPort
+}
+
 // initStoreServerPort is the server port, and its source, that bd init puts on
 // the store config it opens for the server at host (initStoreServerHost)
 // unless --server-port names one; the store then applies its own rule to it
@@ -4365,6 +4401,10 @@ func initStoreServerHost(serverHost string) string {
 // main, except where that fill would take the enclosing workspace's
 // config.yaml dolt.port (initLoadedConfigPort): the port of that
 // workspace's server, not one the new workspace names.
+//
+// ADR-0005 kept: this is the INPUT to dolt.New's endpoint defaults (port rule,
+// remote default, test-mode guard), which the store applies on top; it is
+// not a report of the dialed port.
 func initStoreServerPort(beadsDir, host string) (int, doltserver.PortSource, bool, bool) {
 	if p := os.Getenv("BEADS_DOLT_SERVER_PORT"); p != "" {
 		if port, err := strconv.Atoi(p); err == nil && port > 0 {
@@ -4411,6 +4451,11 @@ func initStartOwnServer(beadsDir, host, serverUser string, autoStart bool) (bool
 		return false, nil
 	}
 	var ep doltserver.Endpoint
+	// ADR-0005 kept: the caller runs this only at a host bd runs its server
+	// at (BdRunsServerAt), where the remote default never applies; it decides
+	// whether to start bd's own server and probes TCP only, no SQL. Its
+	// port takes no BEADS_TEST_MODE guard: the probe below dials it
+	// unguarded under test mode (bda-digh).
 	// A config file that does not load fails the same way for later
 	// commands, which run with what did load.
 	_ = config.WithBeadsDir(beadsDir, func() { ep = doltserver.ResolveEndpoint(beadsDir, nil).WithHost(host) })
@@ -4437,6 +4482,8 @@ const initOwnServerProbeTimeout = 500 * time.Millisecond
 // (config.WithBeadsDir), not the configuration init loaded before beadsDir
 // existed.
 func initWorkspaceStorePort(beadsDir string) *doltserver.Config {
+	// ADR-0005 kept: input to initStoreServerPort (and so to dolt.New's
+	// defaults) and to initLoadedConfigPort's comparison, not a report.
 	var dial *doltserver.Config
 	// A config file that does not load fails the same way for later
 	// commands, which run with what did load.
@@ -4495,6 +4542,20 @@ func initSummaryServerAddr(beadsDir, serverHost string, serverPort int) string {
 		// A config file that does not load fails the same way for later
 		// commands, which run with what did load.
 		_ = config.WithBeadsDir(beadsDir, func() { port = doltserver.DialConfig(beadsDir).Port })
+	}
+	if port == 0 {
+		// Nothing names a port: the store still dials the remote
+		// shared-server default at a host bd does not run, without a
+		// socket and outside test mode. Ask the endpoint authority's rule
+		// (dolt.ApplyServerEndpointDefaults, ADR-0005) for it rather than
+		// print "(no port pinned)" beside a 3308 dial (bda-zqw7 /refute).
+		storeCfg := &dolt.Config{BeadsDir: beadsDir, ServerHost: host, ServerPortResolved: true}
+		if meta, err := configfile.Load(beadsDir); err == nil && meta != nil {
+			storeCfg.ServerSocket = meta.GetDoltServerSocket()
+		}
+		if dolt.ApplyServerEndpointDefaults(storeCfg) {
+			port = storeCfg.ServerPort
+		}
 	}
 	if port == 0 {
 		return remedy.PrintedValue(host) + " (no port pinned)"

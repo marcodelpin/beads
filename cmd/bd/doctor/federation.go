@@ -361,7 +361,7 @@ func checkRemotesAPIListener(beadsDir string, pid int) DoctorCheck {
 	var location string
 	if pid <= 0 {
 		var host string
-		location, host = probedServer(doltserver.ResolveEndpoint(beadsDir, nil))
+		location, host = probedServer(dolt.ResolveDialEndpoint(beadsDir, nil))
 		addr = doltutil.ServerAddr(host, remotesAPIPort)
 	}
 	// Left as a bare dial+close (no doltserver.ProbeSQLServer): remotesapi
@@ -819,7 +819,7 @@ func doltModeServerReachable(beadsDir string, cfg *configfile.Config) bool {
 	if cfg == nil {
 		return false
 	}
-	return doltserver.ResolveEndpoint(beadsDir, cfg).Probe(2*time.Second) == nil
+	return dolt.ResolveDialEndpoint(beadsDir, cfg).Probe(2*time.Second) == nil
 }
 
 // federationStoreConfig is the store config every federation check opens:

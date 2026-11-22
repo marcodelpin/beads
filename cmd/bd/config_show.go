@@ -265,6 +265,7 @@ func collectMetadataEntries() []configEntry {
 
 	add("dolt_mode", cfg.DoltMode)
 	add("dolt_server_host", cfg.DoltServerHost)
+	// ADR-0005 kept: config show prints the STORED metadata field; the dialed port is bd dolt show.
 	addInt("dolt_server_port", cfg.DoltServerPort)
 	add("dolt_server_user", cfg.DoltServerUser)
 	add("dolt_database", cfg.DoltDatabase)

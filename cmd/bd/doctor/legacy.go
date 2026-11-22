@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"github.com/steveyegge/beads/internal/storage/dolt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,7 +12,6 @@ import (
 	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
-	"github.com/steveyegge/beads/internal/doltserver"
 )
 
 // agentDocFiles returns the list of documentation files to check, including
@@ -483,7 +483,7 @@ func CheckFreshClone(repoPath string) DoctorCheck {
 			// deprecated GetDoltServerPort): ephemeral standalone ports and
 			// the legacy BEADS_DOLT_PORT included, which DefaultConfig leaves
 			// out.
-			ep := doltserver.ResolveEndpoint(beadsDir, cfg)
+			ep := dolt.ResolveDialEndpoint(beadsDir, cfg)
 			dbName := cfg.GetDoltDatabase()
 			if !ep.Dialable() {
 				// No port resolved and no socket: there is no server to look

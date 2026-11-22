@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/steveyegge/beads/internal/storage/dolt"
 	"time"
 
 	"github.com/steveyegge/beads/internal/configfile"
@@ -57,7 +58,7 @@ func skipFix(reason error) error { return &SkipError{Reason: reason} }
 // minimum can still diagnose and repair the workspace before upgrading. bd
 // doctor --server reports the floor as its "Dolt Version" check.
 func openFixDB(beadsDir string, cfg *configfile.Config) (*sql.DB, error) {
-	ep := doltserver.ResolveEndpoint(beadsDir, cfg)
+	ep := dolt.ResolveDialEndpoint(beadsDir, cfg)
 	if !ep.Resolved() && ep.Socket != "" {
 		return nil, fmt.Errorf("only the unix socket %s names this workspace's Dolt server (no port resolved), and bd doctor --fix does not dial a socket yet", remedy.PrintedValue(ep.Socket))
 	}
@@ -76,7 +77,7 @@ func openFixDB(beadsDir string, cfg *configfile.Config) (*sql.DB, error) {
 // reports itself skipped. An endpoint with neither a port nor a socket is
 // refused with the store's advice, never dialed at 127.0.0.1:0.
 func openScanDB(beadsDir string, cfg *configfile.Config) (*sql.DB, error) {
-	ep := doltserver.ResolveEndpoint(beadsDir, cfg)
+	ep := dolt.ResolveDialEndpoint(beadsDir, cfg)
 	if err := ep.UnresolvedError(); err != nil {
 		return nil, err
 	}
@@ -131,7 +132,7 @@ var errUnverifiableFixTarget = errors.New("cannot verify target database identit
 // database than the one doctor diagnosed (mybd-2qegi).
 //
 // openFixDB dials fresh on every fix call, re-resolving the port through
-// doltserver.ResolveEndpoint(beadsDir, cfg) independently of whatever
+// dolt.ResolveDialEndpoint(beadsDir, cfg) independently of whatever
 // connection doctor's read-only checks used. Two different projects commonly
 // share the same database name ("beads" by default), so a stale port pointing
 // at an unrelated project's server would otherwise connect successfully and

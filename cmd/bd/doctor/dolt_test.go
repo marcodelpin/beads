@@ -33,7 +33,13 @@ func TestRunDoltHealthChecks_DoltBackendNoServer(t *testing.T) {
 		t.Fatalf("failed to write config: %v", err)
 	}
 
-	// No BEADS_DOLT_SERVER_PORT set → port 0 → no server running
+	// No port from any source -> port 0 -> no server running. The doctor asks
+	// the endpoint authority (ADR-0005), so the harness port env and the
+	// BEADS_TEST_MODE guard (port 1) are cleared to pin the production answer;
+	// a local host with port 0 dials nothing.
+	t.Setenv("BEADS_DOLT_SERVER_PORT", "")
+	t.Setenv("BEADS_DOLT_PORT", "")
+	t.Setenv("BEADS_TEST_MODE", "")
 	// No BEADS_DOLT_SHARED_SERVER → owned mode (not external)
 	checks := RunDoltHealthChecks(tmpDir)
 	if len(checks) != 7 {

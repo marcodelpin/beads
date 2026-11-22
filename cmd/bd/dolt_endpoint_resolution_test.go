@@ -514,7 +514,8 @@ func TestPreviewStoreDialsTheSocketTheMainOpenDials(t *testing.T) {
 // loopback, another loopback address, another machine. The store dials that
 // socket at any host, so each command probes it, and status names it. They
 // advised pinning a port instead, which the store never needs, and probed
-// nothing (#7874 review). With no socket that advice stands (see
+// nothing (#7874 review). With no socket the fork dials and reports the
+// shared-server default 3308 (bda-i69; see
 // TestDoltCommandsAdviseAPortForAServerBdDoesNotRun).
 func TestDoltStatusAndShowDialASocketOnlyServerBdDoesNotRun(t *testing.T) {
 	if runtime.GOOS == "windows" {

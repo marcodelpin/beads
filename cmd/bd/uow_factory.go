@@ -276,6 +276,10 @@ func resolveServerModeUOWTopologyWithTransportResolver(ctx context.Context, bead
 	if err := resolveDoltServerConnection(ctx, beadsDir, fileCfg, conn); err != nil {
 		return sqlServerUOWTopology{}, err
 	}
+	// The same endpoint defaults the CLI store open applies in dolt.New (env
+	// ports, the remote shared-server default, the test-mode guard), so serve
+	// dials the port every data command dials (bda-zqw7, ADR-0005).
+	dolt.ApplyServerEndpointDefaults(conn)
 	if conn.Gateway {
 		// Unreachable while a configured command is the only thing that can set
 		// Gateway (dolt.ApplyGatewayCredential is its sole writer, and the check

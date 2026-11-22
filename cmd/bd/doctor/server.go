@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/steveyegge/beads/internal/storage/dolt"
+
 	// Import MySQL driver for server mode connections
 	_ "github.com/go-sql-driver/mysql"
 
@@ -87,26 +89,35 @@ func RunServerHealthChecks(path string) ServerHealthResult {
 	// Use doltserver.DialConfig for port resolution (env > port file >
 	// config.yaml, plus the legacy BEADS_DOLT_PORT the store dials).
 	// Port 0 means server not yet started — report that clearly.
-	port := doltserver.DialConfig(beadsDir).Port
+	// The endpoint authority (ADR-0005) applies the store's port rule on top.
+	ep := dolt.ResolveDialEndpoint(beadsDir, cfg)
+	port := ep.Port
 	if port == 0 {
 		// No bd command starts, and so resolves a port for, a server bd does
 		// not run, at the IPv6 loopback or on another machine: every store
-		// open there refuses until the port is pinned, with this advice.
-		if advice := doltserver.UnresolvedPortAdvice(host); advice != "" {
+		// open there refuses until the port is pinned, with this advice. At
+		// bd's own host it is a warning. Either way the fix is the
+		// endpoint's advice (Endpoint.NoPortAdvice), the store's own refusal
+		// remedy, which follows the mode: bd dolt start only when bd starts
+		// that server (bda-zqw7 run 9; it said "Run any bd command to
+		// auto-start" even with dolt.auto-start off).
+		if !configfile.BdRunsServerAt(host) {
 			result.Checks = append(result.Checks, DoctorCheck{
 				Name:     "Server port",
 				Status:   StatusError,
 				Message:  "No Dolt server port configured",
-				Fix:      advice,
+				Fix:      ep.NoPortAdvice(),
 				Category: CategoryFederation,
 			})
 			result.OverallOK = false
 			return result
 		}
+		// One line in Message, as before run 9, so the check's --json keys
+		// do not change: only the words do.
 		result.Checks = append(result.Checks, DoctorCheck{
 			Name:     "Server port",
 			Status:   StatusWarning,
-			Message:  "No Dolt server port configured and no server running. Run any bd command to auto-start.",
+			Message:  ep.NoPortMessage(),
 			Category: CategoryFederation,
 		})
 		return result
@@ -304,7 +315,8 @@ func checkServerReachable(host string, port int) DoctorCheck {
 // Returns the DoctorCheck and an open database connection (caller must close)
 func checkDoltVersion(cfg *configfile.Config, beadsDir string) (DoctorCheck, *sql.DB) {
 	host := cfg.GetDoltServerHost()
-	port := doltserver.DialConfig(beadsDir).Port
+	// The endpoint authority (ADR-0005): the port the data path dials.
+	port := dolt.ResolveDialEndpoint(beadsDir, cfg).Port
 	user := cfg.GetDoltServerUser()
 
 	// Resolve password the same way the CRUD path does: BEADS_DOLT_PASSWORD env

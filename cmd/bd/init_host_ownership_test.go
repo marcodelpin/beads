@@ -192,9 +192,11 @@ func TestInitCloneRemoteHostOwnership(t *testing.T) {
 // server on 127.0.0.1. The file names that port only for a host bd runs its
 // server at (configfile.BdRunsServerAt). At any other host init's store, like
 // every later command (doltserver.DefaultConfig), resolves the port without
-// it: an IPv6-loopback host in owned mode then has none, and the store
-// refuses with the advice to pin one; another loopback address or another
-// machine is an external server by its host, on the documented 3307.
+// it: an IPv6-loopback host in owned mode then has none of its own and the
+// store takes the fork's remote shared-server default 3308 (fork3308, the
+// store's rule for a host bd does not run its server at); another loopback
+// address or another machine is an external server by its host, on the
+// documented 3307.
 // BEADS_DOLT_SERVER_PORT names the port at every host.
 func TestInitStoreServerPortHostOwnership(t *testing.T) {
 	const stalePort, envPort = 14444, 42002
@@ -208,10 +210,10 @@ func TestInitStoreServerPortHostOwnership(t *testing.T) {
 		{host: "[127.0.0.1]", want: stalePort},
 		{host: "::ffff:127.0.0.1", want: stalePort},
 		{host: "0.0.0.0", want: stalePort},
-		{host: "::1", want: 0},
-		{host: "[::1]", want: 0},
-		{host: "0:0:0:0:0:0:0:1", want: 0},
-		{host: "::", want: 0},
+		{host: "::1", want: fork3308},
+		{host: "[::1]", want: fork3308},
+		{host: "0:0:0:0:0:0:0:1", want: fork3308},
+		{host: "::", want: fork3308},
 		{host: "127.0.0.2", want: configfile.DefaultDoltServerPort},
 		{host: "db.example.com", want: configfile.DefaultDoltServerPort},
 	} {
@@ -266,8 +268,9 @@ func TestInitStoreServerPortHostOwnership(t *testing.T) {
 // new workspace reads the new workspace's own configuration, which names no
 // port, and so does init's summary. Init's store, and its --external clone,
 // resolve the port from that configuration too, with or without a stale port
-// file: an IPv6-loopback host has none, so the store refuses with the advice
-// to pin one and the clone refuses before dialing anything; another loopback
+// file: an IPv6-loopback host has none, so the store dials the fork's remote
+// shared-server default 3308 (bda-i69, bda-spdp decision (a)) and the clone
+// refuses before dialing anything, with the advice to pin one; another loopback
 // address or another machine is an external server by its host, on the
 // documented 3307. The summary names the same port.
 func TestInitStoreServerPortReadsTheNewWorkspace(t *testing.T) {
@@ -275,11 +278,15 @@ func TestInitStoreServerPortReadsTheNewWorkspace(t *testing.T) {
 	for _, tc := range []struct {
 		host string
 		want int
+		// cloneRefuses: init's clone refuses the host with no port named
+		// (dolt.ErrUnresolvedServerPort) instead of dialing want: it dials
+		// nothing, never a port other than the store's (bda-zqw7 run 5).
+		cloneRefuses bool
 	}{
-		{host: "::1", want: 0},
-		{host: "[::1]", want: 0},
-		{host: "0:0:0:0:0:0:0:1", want: 0},
-		{host: "::", want: 0},
+		{host: "::1", want: fork3308, cloneRefuses: true},
+		{host: "[::1]", want: fork3308, cloneRefuses: true},
+		{host: "0:0:0:0:0:0:0:1", want: fork3308, cloneRefuses: true},
+		{host: "::", want: fork3308, cloneRefuses: true},
 		{host: "127.0.0.2", want: configfile.DefaultDoltServerPort},
 		{host: "db.example.com", want: configfile.DefaultDoltServerPort},
 	} {
@@ -335,9 +342,9 @@ func TestInitStoreServerPortReadsTheNewWorkspace(t *testing.T) {
 					}
 					clone, err := initServerCloneEndpoint(beadsDir, initTimeCloneConfig(true, flagHost, 0, "", "", "rig"))
 					switch {
-					case tc.want == 0 && !errors.Is(err, dolt.ErrUnresolvedServerPort):
+					case (tc.want == 0 || tc.cloneRefuses) && !errors.Is(err, dolt.ErrUnresolvedServerPort):
 						t.Errorf("--external clone: port %d, err %v; want the unresolved-port refusal", clone.port, err)
-					case tc.want > 0 && (err != nil || clone.port != tc.want):
+					case tc.want > 0 && !tc.cloneRefuses && (err != nil || clone.port != tc.want):
 						t.Errorf("--external clone: port %d, err %v; want port %d", clone.port, err, tc.want)
 					}
 
@@ -534,11 +541,24 @@ func TestInitServerAtIPv6LoopbackDialsNoStalePort(t *testing.T) {
 	}
 }
 
+// fork3308 is the port the fork's store dials at an IPv6-loopback host
+// with no port named: bd runs no server there (configfile.BdRunsServerAt),
+// so the store applies the remote shared-server default (bda-i69) where
+// upstream refuses with the advice to pin a port. bda-spdp decision (a)
+// pinned the same port for bd dolt status/test/show/clean-databases
+// (TestDoltCommandsAdviseAPortForAServerBdDoesNotRun); the init summary
+// names it too (bda-zqw7 /refute).
+const fork3308 = doltserver.DefaultSharedServerPort
+
 // initStorePortConfig is a store config with the port bd init puts on its
 // store's config for the server at host: initStoreServerPort's port, its
 // source and its flags, before the store applies its rule.
 func initStorePortConfig(beadsDir, host string) *dolt.Config {
-	cfg := &dolt.Config{BeadsDir: beadsDir}
+	// The host is on the config as bd init puts it there (doltCfg.ServerHost
+	// for --server-host; New's env default for BEADS_DOLT_SERVER_HOST), so
+	// the store's port rule sees the host it dials: the remote shared-server
+	// default applies at a host bd does not run (bda-i69, bda-zqw7 /refute).
+	cfg := &dolt.Config{BeadsDir: beadsDir, ServerHost: host}
 	cfg.ServerPort, cfg.ServerPortSource, cfg.ServerPortSharedServer, cfg.ServerPortResolved = initStoreServerPort(beadsDir, host)
 	return cfg
 }
@@ -653,8 +673,8 @@ func TestInitSummaryServerAddrNamesTheStorePort(t *testing.T) {
 		{name: "default host/BEADS_DOLT_SERVER_PORT", portEnv: "BEADS_DOLT_SERVER_PORT", want: envPort},
 		{name: "default host/BEADS_DOLT_PORT", portEnv: "BEADS_DOLT_PORT", want: envPort},
 		{name: "default host/BEADS_DOLT_PORT over the port file", portFile: true, portEnv: "BEADS_DOLT_PORT", want: envPort},
-		{name: "::1/stale port file", host: "::1", hostFlag: true, portFile: true, want: 0},
-		{name: "0:0:0:0:0:0:0:1/stale port file", host: "0:0:0:0:0:0:0:1", hostFlag: true, portFile: true, want: 0},
+		{name: "::1/stale port file", host: "::1", hostFlag: true, portFile: true, want: fork3308},
+		{name: "0:0:0:0:0:0:0:1/stale port file", host: "0:0:0:0:0:0:0:1", hostFlag: true, portFile: true, want: fork3308},
 		{name: "::1/BEADS_DOLT_PORT over the stale port file", host: "::1", hostFlag: true, portFile: true, portEnv: "BEADS_DOLT_PORT", want: envPort},
 		{name: "remote/stale port file", host: "db.example.com", hostFlag: true, portFile: true, want: configfile.DefaultDoltServerPort},
 		{name: "remote from the environment/stale port file", host: "db.example.com", portFile: true, want: configfile.DefaultDoltServerPort},

@@ -10,7 +10,7 @@ import (
 
 	"github.com/steveyegge/beads/cmd/bd/doctor"
 	"github.com/steveyegge/beads/internal/configfile"
-	"github.com/steveyegge/beads/internal/doltserver"
+	"github.com/steveyegge/beads/internal/storage/dolt"
 	"github.com/steveyegge/beads/internal/storage/doltutil"
 	"github.com/steveyegge/beads/internal/ui"
 )
@@ -36,7 +36,7 @@ func runCheckHealth(path string) error {
 	host := cfg.GetDoltServerHost()
 	// The port the store dials (doltserver.ResolveEndpoint): its rule, the
 	// legacy BEADS_DOLT_PORT included, which DefaultConfig leaves out.
-	ep := doltserver.ResolveEndpoint(beadsDir, cfg)
+	ep := dolt.ResolveDialEndpoint(beadsDir, cfg)
 	port := ep.Port
 	if port == 0 {
 		if issue := doctor.CheckHooksQuick(Version); issue != "" {

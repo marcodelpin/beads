@@ -65,17 +65,25 @@ func RunDoltPerformanceDiagnostics(path string, enableProfiling bool) (*DoltPerf
 	// as bd doctor's store checks (dolt.NewFromConfig*) do. The port is
 	// DialConfig's, which handles standalone ephemeral ports and the legacy
 	// BEADS_DOLT_PORT.
-	dsCfg := doltserver.DialConfig(beadsDir)
 	fileCfg := loadServerConfig(beadsDir)
+	// The endpoint authority (ADR-0005) applies the store's port rule on
+	// top of DialConfig, the remote shared-server default included.
+	dsCfg := dolt.ResolveDialEndpoint(beadsDir, fileCfg)
 	host := fileCfg.GetDoltServerHost()
 
-	// No bd command resolves a port for a server bd does not run, at the
-	// IPv6 loopback or on another machine, so with none configured there is
-	// no address to probe: give the store's advice, not a check of port 0.
+	// With no port resolved there is no address to probe, at any host: give
+	// the endpoint's advice (doltserver.Endpoint.NoPortAdvice, which follows
+	// the mode), not a check of port 0. No bd command resolves a port for a
+	// server bd does not run, at the IPv6 loopback or on another machine; at
+	// bd's own host no port means its server is not running. Before bda-zqw7
+	// run 8 bd's own host fell through and probed 127.0.0.1:0; before run 9
+	// it offered bd dolt start with dolt.auto-start off.
 	if dsCfg.Port == 0 {
-		if advice := doltserver.UnresolvedPortAdvice(host); advice != "" {
-			return metrics, fmt.Errorf("no Dolt server port is configured.\n%s", advice)
+		headline := "no Dolt server port is configured"
+		if configfile.BdRunsServerAt(host) {
+			headline = doltserver.UnresolvedPortHeadline(host)
 		}
+		return metrics, fmt.Errorf("%s.\n%s", headline, dsCfg.NoPortAdvice())
 	}
 
 	// Check server status
@@ -294,10 +302,18 @@ func measureQueryTime(ctx context.Context, db *sql.DB, query string) int64 {
 // joined by doltutil.ServerAddr as the store's fail-fast probe and DSN join
 // them, so an IPv6 host configured bare ("::1") or bracketed ("[::1]") probes
 // the address the store dials.
+// Port 0 names no server: it is not running, and nothing is dialled.
 func isDoltServerRunning(host string, port int) bool {
-	_, err := doltserver.ProbeSQLServer("tcp", doltutil.ServerAddr(host, port), 2*time.Second)
+	if port <= 0 {
+		return false
+	}
+	_, err := perfServerProbe("tcp", doltutil.ServerAddr(host, port), 2*time.Second)
 	return err == nil
 }
+
+// perfServerProbe is isDoltServerRunning's dial. A var so tests can see
+// whether bd doctor --perf dials at all.
+var perfServerProbe = doltserver.ProbeSQLServer
 
 // getDoltDatabaseSize returns the total size of the Dolt database directory
 func getDoltDatabaseSize(doltDir string) string {

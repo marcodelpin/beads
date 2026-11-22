@@ -130,7 +130,7 @@ func TestStoreHostOwnershipDecisionsAgree(t *testing.T) {
 				t.Errorf("isExternalServerHost(%q) = %v, want %v", host, got, !bd)
 			}
 			if got := doltserver.UnresolvedPortAdvice(host) == ""; got != bd {
-				t.Errorf("UnresolvedPortAdvice(%q) empty = %v, want %v", host, got, bd)
+				t.Errorf("UnresolvedPortAdvice(%q) empty (the endpoint's mode-aware advice) = %v, want %v", host, got, bd)
 			}
 			if got := serverOpenCanAutoStart(&Config{AutoStart: true, Path: "/unused", ServerHost: host}); got != bd {
 				t.Errorf("serverOpenCanAutoStart(host %q) = %v, want %v", host, got, bd)

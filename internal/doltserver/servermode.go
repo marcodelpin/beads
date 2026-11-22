@@ -373,17 +373,34 @@ func UnreachableEndpointAdvice(beadsDir, host string, port int, source PortSourc
 	return ExternalPortSetting(beadsDir, source, port).Advice(doltutil.ServerAddr(host, port))
 }
 
-// UnresolvedPortAdvice is the advice for a Dolt server at host for which no
-// port source resolved a port, or "" when bd runs the server there
-// (configfile.BdRunsServerAt), whose start resolves one. bd runs no server
-// anywhere else, so no bd command publishes a port for one there, and the
-// store refuses to open until the port is pinned, with this advice.
+// UnresolvedPortAdvice is the advice for a Dolt server at a host bd does not
+// run its server at (configfile.BdRunsServerAt) for which no port source
+// resolved a port: no bd command publishes a port for one there, and the
+// store refuses to open until the port is pinned, so it says to pin it. At
+// bd's own host (127.0.0.1, localhost, 0.0.0.0) it is "": the advice there
+// depends on the mode (whether bd starts that server), which a host alone
+// does not say, so it is the endpoint's (Endpoint.NoPortAdvice, the store's
+// refusal remedy, UnresolvedPortRemedy). bda-zqw7 run 9 removed the
+// mode-blind own-host wording ("Start bd's own server ... bd dolt start")
+// that bd dolt test, show, clean-databases and bd doctor --perf gave even
+// with dolt.auto-start off.
 func UnresolvedPortAdvice(host string) string {
 	if configfile.BdRunsServerAt(host) {
 		return ""
 	}
 	return fmt.Sprintf("bd does not manage the Dolt server at %s; pin its port with "+
 		"BEADS_DOLT_SERVER_PORT or dolt.port in .beads/config.yaml.", remedy.PrintedValue(host))
+}
+
+// UnresolvedPortHeadline is the one-line status a command prints above an
+// endpoint's NoPortAdvice for a Dolt server at host with no port resolved:
+// at bd's own host the server is not running (nothing is missing from the
+// configuration), elsewhere no port is configured for it.
+func UnresolvedPortHeadline(host string) string {
+	if configfile.BdRunsServerAt(host) {
+		return "Dolt server not running (no port known)"
+	}
+	return "No Dolt server port configured"
 }
 
 // remoteServerAdvice is the advice for a Dolt server at host:port that bd

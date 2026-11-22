@@ -3,6 +3,7 @@ package doctor
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -35,13 +36,18 @@ func openDoltDB(beadsDir string) (*sql.DB, *configfile.Config, error) {
 	// The port the store dials (doltserver.ResolveEndpoint): its rule, the
 	// legacy BEADS_DOLT_PORT included, not DefaultConfig's, which leaves that
 	// variable out. Port 0 means no server running yet.
-	ep := doltserver.ResolveEndpoint(beadsDir, cfg)
+	ep := dolt.ResolveDialEndpoint(beadsDir, cfg)
 	port := ep.Port
 	if port == 0 {
 		// No bd command starts, and so resolves a port for, a server bd does
-		// not run.
+		// not run. At bd's own host the advice is the endpoint's, which
+		// follows the mode (bda-zqw7 run 9): the same as bd doctor --server,
+		// --perf and bd dolt show give.
 		if !bdRunsServer(cfg, host) {
-			return nil, nil, fmt.Errorf("no Dolt server port configured; %s", doltserver.UnresolvedPortAdvice(host))
+			return nil, nil, fmt.Errorf("no Dolt server port configured; %s", ep.NoPortAdvice())
+		}
+		if configfile.BdRunsServerAt(host) {
+			return nil, nil, errors.New(ep.NoPortMessage())
 		}
 		return nil, nil, fmt.Errorf("no Dolt server port configured and no server running; run any bd command to auto-start")
 	}
@@ -123,7 +129,7 @@ func openDoltConn(beadsDir string) (*doltConn, error) {
 	}
 
 	// The port openDoltDB dialed, by the same rule.
-	port := doltserver.ResolveEndpoint(beadsDir, cfg).Port
+	port := dolt.ResolveDialEndpoint(beadsDir, cfg).Port
 	return &doltConn{db: db, cfg: cfg, port: port}, nil
 }
 
@@ -197,11 +203,15 @@ func runDoltHealthChecksInternal(path string) []DoctorCheck {
 		// External/shared server mode, or a server bd does not run: a server
 		// is expected to be running, so connection failure is a real error.
 		// Outside external mode it is a server bd does not run, and the fix
-		// is the store's advice for one: pin its port when none is
-		// configured, else check that server.
+		// is the store's advice for one at the port openDoltDB dialed, the
+		// endpoint authority's (ADR-0005): pin its port only when the
+		// authority resolved none, else check that server at that port
+		// (bda-zqw7 /refute finding 4: DefaultConfig's port 0 advised pinning
+		// a port after a dial of the 3308 shared-server default).
 		fix := "Ensure dolt sql-server is running, or check server host/port configuration"
 		if dsCfg.Mode != doltserver.ServerModeExternal {
-			fix = doltserver.UnreachableEndpointAdvice(beadsDir, host, dsCfg.Port, dsCfg.PortSource)
+			dialed := dolt.ResolveDialEndpoint(beadsDir, fileCfg)
+			fix = doltserver.UnreachableEndpointAdvice(beadsDir, host, dialed.Port, dialed.PortSource)
 		}
 		connErr := err.Error()
 		return []DoctorCheck{

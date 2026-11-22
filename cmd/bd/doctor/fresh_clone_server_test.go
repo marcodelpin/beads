@@ -130,6 +130,10 @@ func TestCheckFreshClone_ServerModeUnreachable(t *testing.T) {
 	//      legacy "Fresh clone detected (no database)" message (GH#35). In
 	//      server mode the local DB absence is expected; suggesting bd
 	//      bootstrap is wrong when the actual problem is connectivity/auth.
+	// The metadata port is what this test pins; the harness port env would
+	// outrank it in the endpoint authority (ADR-0005), as it does on the data path.
+	t.Setenv("BEADS_DOLT_SERVER_PORT", "")
+	t.Setenv("BEADS_DOLT_PORT", "")
 	tmpDir := t.TempDir()
 	beadsDir := filepath.Join(tmpDir, ".beads")
 	if err := os.MkdirAll(beadsDir, 0o755); err != nil {

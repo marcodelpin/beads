@@ -496,8 +496,33 @@ func (e Endpoint) UnresolvedAdvice() string {
 	if e.Dialable() {
 		return ""
 	}
+	return e.NoPortAdvice()
+}
+
+// NoPortAdvice is what to do about e for a caller that dials TCP only and
+// found no port resolved, whether or not e has a socket: the store's remedy
+// for an open with no port (UnresolvedPortRemedy) under e's mode. It is the
+// one advice every consumer gives for an unresolved port (bd dolt test, show
+// and clean-databases, bd doctor, bd doctor --perf, the store's refusal), so
+// at bd's own host it offers bd dolt start only when bd starts that server:
+// with dolt.auto-start off, or a server something else manages, it says
+// whatever manages it must publish its port again (bda-zqw7 run 9).
+func (e Endpoint) NoPortAdvice() string {
 	return UnresolvedPortRemedy(e.Host, e.portFile(), e.AutoStartDisabled,
 		e.Mode == ServerModeExternal || e.ManagedElsewhere())
+}
+
+// NoPortMessage is UnresolvedPortHeadline and NoPortAdvice as one line, for
+// an error that a caller embeds in its own output (bd dolt clean-databases,
+// bd doctor's connection): "<headline>. <advice>" at bd's own host, "no Dolt
+// server port configured; <advice>" elsewhere, the advice's line breaks
+// (and the indent of a command on its own line) folded into one space.
+func (e Endpoint) NoPortMessage() string {
+	advice := strings.ReplaceAll(strings.ReplaceAll(e.NoPortAdvice(), "\n  ", " "), "\n", " ")
+	if HostRunsBDServer(e.Host) {
+		return UnresolvedPortHeadline(e.Host) + ". " + advice
+	}
+	return "no Dolt server port configured; " + advice
 }
 
 // portFile is where the server at e publishes its port: the shared server's

@@ -25,6 +25,7 @@ import (
 	"github.com/steveyegge/beads/internal/hooks"
 	"github.com/steveyegge/beads/internal/remedy"
 	"github.com/steveyegge/beads/internal/storage"
+	"github.com/steveyegge/beads/internal/storage/dolt"
 	"github.com/steveyegge/beads/internal/testutil"
 )
 
@@ -3061,14 +3062,49 @@ func configureDoltServerHost(t *testing.T, beadsDir string, env []string, host s
 	return env
 }
 
+// dataPathPortForEnv is the port dolt.New dials for beadsDir under the
+// subprocess environment env: the endpoint authority
+// (dolt.ResolveServerEndpoint, ADR-0005), evaluated in-process with env's
+// port-relevant variables (the test binary's own BEADS_TEST_MODE=1 is
+// replaced by env's value, unset when env leaves it out).
+func dataPathPortForEnv(t *testing.T, beadsDir string, env []string) int {
+	t.Helper()
+	lookup := map[string]string{}
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			lookup[k] = v
+		}
+	}
+	for _, name := range []string{
+		"BEADS_TEST_MODE", "BEADS_TEST_SERVER", "BEADS_PRODUCTION_PORT",
+		"BEADS_DOLT_SERVER_PORT", "BEADS_DOLT_PORT", "BEADS_DOLT_SERVER_HOST",
+		"BEADS_DOLT_SERVER_SOCKET", "BEADS_DOLT_SHARED_SERVER", "BEADS_DOLT_SERVER_MODE",
+	} {
+		t.Setenv(name, lookup[name])
+	}
+	cfg, err := configfile.Load(beadsDir)
+	if err != nil || cfg == nil {
+		t.Fatalf("load metadata: %v", err)
+	}
+	return dolt.ResolveServerEndpoint(beadsDir, cfg).Port
+}
+
 // TestDoltCommandsAdviseAPortForAServerBdDoesNotRun drives bd dolt status,
 // test, show and clean-databases through the binary for a server-mode
 // workspace with no port setting whose server bd does not run: at the IPv6
 // loopback, in metadata.json or BEADS_DOLT_SERVER_HOST and in either
 // spelling, beside the port file bd's own 127.0.0.1 server leaves, which
-// names no port there, or on another machine. No bd command starts, and so
-// resolves a port for, that server: each command gives the store's advice to
-// pin the port instead of dialing port 0 or suggesting a check of it.
+// names no port there, or on another machine. No bd command starts that
+// server, so none suggests bd dolt start or reads bd's own port file for it.
+//
+// Fork contract (bda-i69, ADR-0005, bda-spdp decision a): the data path
+// dials a remote host or ::1 with no port at the shared-server default
+// 3308 (dolt.ResolveServerPort, !BdRunsServerAt), so each command reports
+// and probes that port, the one the store dials, and names the server as
+// external where its output names a mode. Upstream expects the advice to
+// pin the port here; the fork keeps report == dial instead, because
+// refusing would break every fleet client that sets dolt_server_host with
+// no port file, the case bda-i69 fixed.
 func TestDoltCommandsAdviseAPortForAServerBdDoesNotRun(t *testing.T) {
 	bd := buildBDForInitTests(t)
 	for _, tc := range []struct {
@@ -3089,25 +3125,40 @@ func TestDoltCommandsAdviseAPortForAServerBdDoesNotRun(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			want := "bd does not manage the Dolt server at " + tc.host +
-				"; pin its port with BEADS_DOLT_SERVER_PORT or dolt.port in .beads/config.yaml."
-			for _, args := range [][]string{
-				{"dolt", "status"},
-				{"dolt", "test"},
-				{"dolt", "show"},
-				{"dolt", "clean-databases", "--dry-run"},
+			// The port the data path dials for this workspace and env:
+			// the endpoint authority dolt.New applies (ADR-0005). Every
+			// command must report and probe exactly that port.
+			dataPort := dataPathPortForEnv(t, beadsDir, env)
+			if dataPort != doltserver.DefaultSharedServerPort {
+				t.Fatalf("data path port = %d, fork contract (bda-i69) is %d", dataPort, doltserver.DefaultSharedServerPort)
+			}
+			dial := fmt.Sprintf("db.invalid:%d", dataPort)
+			if tc.host != "db.invalid" {
+				dial = fmt.Sprintf("[::1]:%d", dataPort)
+			}
+			portLine := fmt.Sprintf("Port:     %d", dataPort)
+			for _, row := range []struct {
+				args []string
+				want []string
+			}{
+				{[]string{"dolt", "status"}, []string{"not reachable (external)", portLine}},
+				{[]string{"dolt", "test"}, []string{"Testing connection to " + dial, "Verify the external server is running"}},
+				{[]string{"dolt", "show"}, []string{portLine, "Server not reachable"}},
+				{[]string{"dolt", "clean-databases", "--dry-run"}, []string{"cannot reach Dolt server at " + dial, "Verify the external server is running"}},
 			} {
-				cmd := exec.Command(bd, args...)
+				cmd := exec.Command(bd, row.args...)
 				cmd.Dir = root
 				cmd.Env = env
 				outBytes, _ := cmd.CombinedOutput()
 				out := string(outBytes)
-				if !strings.Contains(out, want) {
-					t.Errorf("bd %s does not contain %q:\n%s", strings.Join(args, " "), want, out)
+				for _, want := range row.want {
+					if !strings.Contains(out, want) {
+						t.Errorf("bd %s does not contain %q:\n%s", strings.Join(row.args, " "), want, out)
+					}
 				}
-				for _, banned := range []string{":0", "nc -zv", "13307", "bd dolt start"} {
+				for _, banned := range []string{":0", "Port:     0", "13307", "bd dolt start", "pin its port"} {
 					if strings.Contains(out, banned) {
-						t.Errorf("bd %s contains %q:\n%s", strings.Join(args, " "), banned, out)
+						t.Errorf("bd %s contains %q:\n%s", strings.Join(row.args, " "), banned, out)
 					}
 				}
 			}

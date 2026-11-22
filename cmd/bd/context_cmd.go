@@ -4,12 +4,13 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+
 	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/configfile"
-	"github.com/steveyegge/beads/internal/doltserver"
 	"github.com/steveyegge/beads/internal/httpclient"
 	"github.com/steveyegge/beads/internal/metrics"
 	"github.com/steveyegge/beads/internal/remedy"
+	"github.com/steveyegge/beads/internal/storage/dolt"
 	"github.com/steveyegge/beads/internal/storage/doltutil"
 	"github.com/steveyegge/beads/internal/storage/domain"
 )
@@ -156,7 +157,7 @@ func applyContextBackend(snapshot *domain.ContextInfo, beadsDir string, cfg *con
 		snapshot.ServerHost = cfg.GetDoltServerHost()
 		// The port the store dials (doltserver.ResolveEndpoint), the legacy
 		// BEADS_DOLT_PORT included, as the proxied route's provider resolves it.
-		snapshot.ServerPort = doltserver.ResolveEndpoint(beadsDir, cfg).Port
+		snapshot.ServerPort = dolt.ResolveDialEndpoint(beadsDir, cfg).Port
 	}
 	if cfg.IsDoltProxiedServerMode() {
 		p, err := resolveProxiedServerRootPath(beadsDir)

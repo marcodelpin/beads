@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
+
 	"github.com/steveyegge/beads/internal/beads"
 	"github.com/steveyegge/beads/internal/config"
 	"github.com/steveyegge/beads/internal/configfile"
@@ -26,10 +28,10 @@ import (
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/dberrors"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
+	"github.com/steveyegge/beads/internal/storage/dolt"
 	"github.com/steveyegge/beads/internal/storage/doltutil"
 	"github.com/steveyegge/beads/internal/storage/versioncontrolops"
 	"github.com/steveyegge/beads/internal/ui"
-	"golang.org/x/term"
 )
 
 var doltCmd = &cobra.Command{
@@ -1603,7 +1605,8 @@ is shown as not running, and the next bd command launches it.`,
 		// there and the PID file says nothing about it: probe that endpoint,
 		// as auto-start off does.
 		if !state.Running && cfg.IsDoltServerMode() {
-			if ep := doltserver.ResolveEndpoint(beadsDir, cfg); statusProbesEndpointBDDoesNotServe(cfg, state, ep) {
+			if ep, defaulted := dolt.ResolveDialEndpointDefaulted(beadsDir, cfg); statusProbesEndpointBDDoesNotServe(cfg, state, ep) {
+				announceRemoteDefaultPort(cfg, ep, defaulted)
 				runExternalDoltStatusAt(ep, cfg)
 				return nil
 			}
@@ -1643,9 +1646,15 @@ func renderLocalDoltStatus(state *doltserver.State, serverDir string) {
 		return
 	}
 	if state == nil || !state.Running {
+		// ADR-0005 kept outside test mode: the port of the LOCAL server bd
+		// would start for serverDir (remote status asks the endpoint
+		// authority). Under BEADS_TEST_MODE=1 New's guard
+		// (dolt.TestModeStorePort) turns a production port, a port-file port
+		// included, or none into 1, the port the data path dials, so status
+		// reports that one as show/test/doctor do (bda-zqw7 run 7).
 		cfg := doltserver.DefaultConfig(serverDir)
 		fmt.Println("Dolt server: not running")
-		fmt.Printf("  Expected port: %d\n", cfg.Port)
+		fmt.Printf("  Expected port: %d\n", dolt.TestModeStorePort(serverDir, cfg.Port))
 		return
 	}
 	fmt.Println("Dolt server: running")
@@ -1726,10 +1735,25 @@ func shouldUseExternalDoltStatus(cfg *configfile.Config, autoStartDisabled, shar
 // log file — reachability, version, host/port/database, and TLS mode are the
 // user-relevant signals.
 func runExternalDoltStatus(beadsDir string, cfg *configfile.Config) {
-	// The port the store dials (doltserver.ResolveEndpoint): its rule,
-	// the legacy BEADS_DOLT_PORT included, not DefaultConfig's, which leaves
-	// that variable out. The password is the one keyed to that port.
-	runExternalDoltStatusAt(doltserver.ResolveEndpoint(beadsDir, cfg), cfg)
+	// The port the store dials, from the endpoint authority (ADR-0005): its
+	// rule, the legacy BEADS_DOLT_PORT, the remote shared-server default and
+	// the BEADS_TEST_MODE guard included. The password is the one keyed to
+	// that port.
+	ep, defaulted := dolt.ResolveDialEndpointDefaulted(beadsDir, cfg)
+	announceRemoteDefaultPort(cfg, ep, defaulted)
+	runExternalDoltStatusAt(ep, cfg)
+}
+
+// announceRemoteDefaultPort tells the user on stderr that the endpoint
+// authority gave a remote host with no configured port the shared-server
+// default (bda-guxr, bda-i69). The authority decides; this only reports its
+// flag, so status keeps no port rule of its own (ADR-0005).
+func announceRemoteDefaultPort(cfg *configfile.Config, ep doltserver.Endpoint, defaulted bool) {
+	if !defaulted {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "Info: no Dolt port configured for remote server %s - defaulting to %d (echo <port> > .beads/dolt-server.port to override)\n",
+		cfg.GetDoltServerHost(), ep.Port)
 }
 
 // endpointTrustErrForCredential reports a workspace-pin violation when password
@@ -1752,15 +1776,9 @@ func endpointTrustErrForCredential(ep doltserver.Endpoint, cfg *configfile.Confi
 // use), else host and port.
 func runExternalDoltStatusAt(ep doltserver.Endpoint, cfg *configfile.Config) {
 	host := cfg.GetDoltServerHost()
+	// The port as the endpoint authority returned it (ADR-0005): status
+	// applies no default of its own (externalStatusPort is gone).
 	port := ep.Port
-	// Fork default (bda-guxr) only for a TCP dial: a server with a configured
-	// socket is dialed on it, so no port is advised (#7874), the same
-	// ServerSocket condition as the store's default in applyConfigDefaults.
-	if defaulted := externalStatusPort(port, host); ep.Socket == "" && defaulted != port {
-		port = defaulted
-		fmt.Fprintf(os.Stderr, "Info: no Dolt port configured for remote server %s - defaulting to %d (echo <port> > .beads/dolt-server.port to override)\n",
-			host, port)
-	}
 	user := cfg.GetDoltServerUser()
 	database := cfg.GetDoltDatabase()
 	tls := cfg.GetDoltServerTLS()
@@ -2579,7 +2597,7 @@ func showDoltConfig(testConnection bool) error {
 	// rule, the legacy BEADS_DOLT_PORT included, which DefaultConfig leaves
 	// out, and its socket. They are shown, and the connection test probes
 	// the server over the store's transport (doltserver.Endpoint.Probe).
-	showEP := doltserver.ResolveEndpoint(beadsDir, cfg)
+	showEP := dolt.ResolveDialEndpoint(beadsDir, cfg)
 	showHost := cfg.GetDoltServerHost()
 	showPort := showEP.Port
 	embeddedDataDir := filepath.Join(beadsDir, "embeddeddolt")
@@ -2668,9 +2686,10 @@ func showDoltConfig(testConnection bool) error {
 // else TCP (doltserver.Endpoint.Probe). Over TCP alone a socket-only server
 // was probed at host:0 and reported not reachable.
 func printDoltShowConnection(ep doltserver.Endpoint) {
-	switch advice := unresolvedServerPortAdvice(ep.Host, ep.Port); {
+	switch advice := unresolvedServerPortAdvice(ep); {
 	case advice != "" && !ep.Dialable():
-		fmt.Printf("  %s\n  %s\n", ui.RenderWarn("✗ No Dolt server port configured"), advice)
+		fmt.Printf("  %s\n  %s\n", ui.RenderWarn("\u2717 "+doltserver.UnresolvedPortHeadline(ep.Host)),
+			strings.ReplaceAll(advice, "\n", "\n  "))
 	case ep.Probe(serverDialTimeout) == nil:
 		fmt.Printf("  %s\n", ui.RenderPass("✓ Server connection OK"))
 	default:
@@ -2856,10 +2875,11 @@ func testDoltConnection() error {
 	}
 
 	host := cfg.GetDoltServerHost()
-	dc := doltserver.DialConfig(beadsDir)
+	// The endpoint authority (ADR-0005): the port the data path dials.
+	dc := dolt.ResolveDialEndpoint(beadsDir, cfg)
 	port := dc.Port
 	addr := doltutil.ServerAddr(host, port)
-	unresolvedAdvice := unresolvedServerPortAdvice(host, port)
+	unresolvedAdvice := unresolvedServerPortAdvice(dc)
 
 	if jsonOutput {
 		ok := unresolvedAdvice == "" && testServerConnection(host, port)
@@ -2877,7 +2897,7 @@ func testDoltConnection() error {
 	}
 
 	if unresolvedAdvice != "" {
-		fmt.Printf("%s\n", ui.RenderWarn("✗ No Dolt server port configured"))
+		fmt.Printf("%s\n", ui.RenderWarn("\u2717 "+doltserver.UnresolvedPortHeadline(host)))
 		fmt.Println("\n" + unresolvedAdvice)
 		return SilentExit()
 	}
@@ -3058,12 +3078,13 @@ func openDoltServerConnectionAt() (*sql.DB, string, func(), error) {
 	}
 
 	host := cfg.GetDoltServerHost()
-	dc := doltserver.DialConfig(beadsDir)
+	// The endpoint authority (ADR-0005): the port the data path dials.
+	dc := dolt.ResolveDialEndpoint(beadsDir, cfg)
 	port := dc.Port
 	configuredSocket := cfg.GetDoltServerSocket()
 	if configuredSocket == "" {
-		if advice := unresolvedServerPortAdvice(host, port); advice != "" {
-			fmt.Fprintf(os.Stderr, "Error: no Dolt server port configured; %s\n", advice)
+		if unresolvedServerPortAdvice(dc) != "" {
+			fmt.Fprintf(os.Stderr, "Error: %s\n", dc.NoPortMessage())
 			return nil, "", nil, SilentExit()
 		}
 	}
@@ -3132,27 +3153,28 @@ func openDoltServerConnectionAt() (*sql.DB, string, func(), error) {
 // externally managed advice when a setting naming the port declares the
 // server so (bd starts no server there, and `bd dolt start` would start its
 // own on that port), else `bd dolt start`.
-func unreachableServerAdvice(beadsDir, host string, dc *doltserver.Config) string {
+func unreachableServerAdvice(beadsDir, host string, dc doltserver.Endpoint) string {
 	if advice := doltserver.UnreachableEndpointAdvice(beadsDir, host, dc.Port, dc.PortSource); advice != "" {
 		return advice
 	}
 	return "Start the server with: bd dolt start"
 }
 
-// unresolvedServerPortAdvice is the advice for a Dolt server at host that bd
-// does not run, at the IPv6 loopback or on another machine, when no port
-// source resolved a port for it (port 0), or "" otherwise. No bd command
-// starts, and so resolves a port for, such a server, so there is no address
-// to dial until the port is pinned. Callers print this advice instead of
-// dialing port 0; the store refuses to open with the same advice. A unix
-// socket is an address the store dials at any host, so a caller that dials
-// the store's transport (bd dolt status, bd dolt show) probes a configured
-// socket instead.
-func unresolvedServerPortAdvice(host string, port int) string {
-	if port != 0 {
+// unresolvedServerPortAdvice is the advice for the Dolt server at ep when no
+// port source resolved a port for it (port 0), or "" for a resolved port.
+// Callers print it, under doltserver.UnresolvedPortHeadline, instead of
+// dialing port 0: an unresolved port is refused and nothing is dialled. The
+// advice is the endpoint's (doltserver.Endpoint.NoPortAdvice, the store's
+// refusal remedy), for every host, bd's own included, so it follows the
+// mode: with dolt.auto-start off it never offers bd dolt start. A unix
+// socket is an address the store dials at any host,
+// so a caller that dials the store's transport (bd dolt status, bd dolt show)
+// probes a configured socket instead.
+func unresolvedServerPortAdvice(ep doltserver.Endpoint) string {
+	if ep.Port != 0 {
 		return ""
 	}
-	return doltserver.UnresolvedPortAdvice(host)
+	return ep.NoPortAdvice()
 }
 
 // doltServerPidFile returns the path to the PID file for the managed dolt server.
@@ -3175,21 +3197,4 @@ func logDoltConfigChange(beadsDir, key, value string) {
 	}
 	defer f.Close()
 	_, _ = f.WriteString(entry)
-}
-
-// externalStatusPort resolves the port `bd dolt status` dials for an
-// externally-hosted server. Remote host with no resolved port: dialing
-// host:0 always fails, so the status path used to report the backend DOWN
-// while every data command, applying the shared-server default, succeeded
-// against the same host (bda-guxr). Apply the SAME default the working path
-// applies (internal/storage/dolt store.go, bda-i69): a fresh clone carries
-// dolt_server_host in metadata.json but no gitignored dolt-server.port. A
-// host bd runs its server at (configfile.BdRunsServerAt) keeps 0 - auto-start
-// happens only there and allocates its own port, and defaulting there caused
-// cross-project leakage before (GH#2098).
-func externalStatusPort(resolved int, host string) int {
-	if resolved == 0 && !configfile.BdRunsServerAt(host) {
-		return doltserver.DefaultSharedServerPort
-	}
-	return resolved
 }
