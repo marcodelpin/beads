@@ -661,7 +661,7 @@ bd close
   flag --reason -r type=string default="" usage="Reason for closing"
   flag --reason-file type=string default="" usage="Read close reason from file (use - for stdin)"
   flag --resolution type=string default="" hidden usage="Alias for --reason (Jira CLI convention)"
-  flag --session type=string default="" usage="Claude Code session ID (or set CLAUDE_SESSION_ID env var)"
+  flag --session type=string default="" usage="Claude Code session ID (or set CLAUDE_SESSION_ID or CLAUDE_CODE_SESSION_ID env var)"
   flag --suggest-next type=bool default="false" usage="Show newly unblocked issues after closing"
 
 bd codex-hook
@@ -669,6 +669,29 @@ bd codex-hook
   short: "Run an internal Codex lifecycle hook"
   hidden: true
   runnable: true
+
+bd cohort
+  use: "cohort <id>"
+  short: "Show all issues related to <id> via graph traversal (fork-only)"
+  group: "views"
+  hidden: false
+  runnable: true
+  long:
+    | Graph traversal of issues related to <id>. Useful for planning + scope
+    | understanding before starting work. Shows 4 sections:
+    |
+    |   ANCESTORS   parent chain (DepParentChild walked upward)
+    |   DESCENDANTS child tree (BFS downward via DepParentChild)
+    |   SIBLINGS    issues sharing 1+ labels with <id>
+    |   REFERENCED BY issues mentioning <id> in description or notes (text search)
+    |
+    | Examples:
+    |   bd cohort bda-vsn          # see what bda-vsn relates to
+    |   bd cohort bda-116 --json   # structured output
+    |   bd cohort bda-mxa --depth 3  # cap descendant traversal at 3 levels
+    |
+    | Fork-only — bda-9pc.
+  flag --depth -d type=int default="5" usage="Max ancestor/descendant traversal depth"
 
 bd comment
   use: "comment <id> [text...]"
@@ -3006,7 +3029,7 @@ bd gate check
     |
     | A gate is escalated when:
     |   - gh:run: status=completed AND conclusion in (failure, canceled)
-    |   - gh:pr: state=CLOSED
+    |   - gh:pr: state=CLOSED (closed without merge — merged PRs report state=MERGED)
     |
     | Examples:
     |   bd gate check              # Check all gates
@@ -3157,12 +3180,35 @@ bd gc
     |   bd gc --skip-dolt                  # Skip Dolt GC, just decay+compact
     |   bd gc --full                       # Collect all storage generations
     |   bd gc --force                      # Skip confirmation prompt
+    |
+    | Fork safety net (mitigates upstream gastownhall/beads#3543):
+    |   - Refuses --older-than below 7 unless --allow-recent is also set.
+    |   - Skips any candidate whose closed_at is null/zero (logs a warning).
+    |   - Writes a .gc-backup-<unix>.jsonl inside .beads/ BEFORE any delete,
+    |     unless --no-backup is set. Restore manually with bd import on the JSONL.
+    |
+    | Fork extras (memory prune):
+    |   - Decay phase also hard-deletes expired memories with expire-policy=delete,
+    |     same logic as 'bd memories --gc'. Skip with --skip-memory-prune.
+    |
+    | Consent flow (recommended):
+    |   bd gc --plan                                       # JSON list of candidates, no changes
+    |   # orchestrator (e.g. Claude AskUserQuestion) curates the IDs/keys
+    |   bd gc --force --only=sys-1234,old-fact-key,...     # delete ONLY the curated subset
+    |   Use 'bd gc --force' alone for the legacy wholesale path (warns when N>5).
+  flag --allow-recent type=bool default="false" usage="Bypass the --older-than safety floor of 7 days (fork-only)"
   flag --dry-run type=bool default="false" usage="Preview without making changes"
   flag --force -f type=bool default="false" usage="Skip confirmation prompts"
   flag --full type=bool default="false" usage="Run a full Dolt GC (all generations; slower, reclaims space default passes cannot)"
+  flag --no-backup type=bool default="false" usage="Skip pre-delete backup JSONL (fork-only — backup is on by default)"
   flag --older-than type=int default="90" usage="Delete closed issues older than N days"
+  flag --only type=string default="" usage="Comma-separated allowlist of issue IDs and/or memory keys. When set, gc deletes ONLY items in this list. Use after `bd gc --plan` to commit a curated subset."
+  flag --plan type=bool default="false" usage="Emit a JSON plan of the candidates that WOULD be deleted (closed issues + expired memories) without modifying anything. Mutually exclusive with --force. Use the plan to drive a per-item consent flow, then re-invoke with --force --only=ID1,key2,ID3."
+  flag --plan-summary type=bool default="false" usage="Emit a human-readable tabular view of GC candidates instead of JSON (fork-only, read-only, mutex with --plan/--force). Sorted by age desc."
   flag --skip-decay type=bool default="false" usage="Skip issue deletion phase"
   flag --skip-dolt type=bool default="false" usage="Skip Dolt garbage collection phase"
+  flag --skip-memory-backup type=bool default="false" usage="Skip pre-delete JSONL backup written to .beads/.gc-memory-backup-<unix>.jsonl during the memory prune sub-phase (fork-only — backup is on by default, mirrors --no-backup for issue decay)"
+  flag --skip-memory-prune type=bool default="false" usage="Skip memory prune sub-phase (fork-only — by default decay also hard-deletes expired memories with expire-policy=delete, same as 'bd memories --gc')"
 
 bd github
   use: "github"
@@ -3389,6 +3435,57 @@ bd graph check
     |
     | Returns exit code 0 if the graph is clean, 1 if issues are found.
 
+bd group
+  use: "group"
+  short: "Gate or release a group of issues with one deferred gate"
+  group: "issues"
+  hidden: false
+  runnable: false
+  long:
+    | Gate (park) or release a GROUP of issues in one toggle via a single deferred GATE issue.
+    |
+    | A GATE issue (labels: meta-gate, focus:<name>, gated-group) is DEFERRED so it is hidden
+    | from 'bd ready' while still acting as an active (non-closed) blocker. Each member is wired
+    | blocked-by the GATE and tagged focus:<name>-parked, so 'bd ready' (and /go, /bdloop,
+    | /dddrain, /sssug) surfaces only the non-gated work. Release the whole group in one toggle:
+    | closing the GATE auto-unblocks every dependent.
+    |
+    | This is distinct from 'bd gate' (async coordination gates for formula steps).
+    |
+    | Examples:
+    |   bd group create  --focus dvr   --members bd-a,bd-b,bd-c   # park 3 issues behind a dvr gate
+    |   bd group create  --focus dvr   --members @ids.txt          # members from a file
+    |   echo "bd-a bd-b" | bd group create --focus dvr --members - # members from stdin
+    |   bd group status  --focus dvr                               # show the gate + parked members
+    |   bd group release --focus dvr                               # close the gate, unblock the group
+
+bd group create
+  use: "create"
+  short: "Create/extend a group gate: park members behind one deferred gate"
+  hidden: false
+  runnable: true
+  flag --dry-run type=bool default="false" usage="Print intended actions without writing"
+  flag --focus type=string default="" usage="Focus name identifying the group/gate (required)"
+  flag --gate-title type=string default="" usage="Custom gate issue title (optional)"
+  flag --members type=string default="" usage="Members: comma/space list, '-' for stdin, or '@file' (required)"
+
+bd group release
+  use: "release"
+  short: "Release a group: close the gate, unblock + un-park all members"
+  hidden: false
+  runnable: true
+  flag --dry-run type=bool default="false" usage="Print intended actions without writing"
+  flag --focus type=string default="" usage="Focus name identifying the group/gate (required)"
+  flag --keep-deps type=bool default="false" usage="Keep the blocked-by dependencies on members"
+  flag --keep-labels type=bool default="false" usage="Keep the focus:<name>-parked labels on members"
+
+bd group status
+  use: "status"
+  short: "Show the gate and parked members for a focus"
+  hidden: false
+  runnable: true
+  flag --focus type=string default="" usage="Focus name identifying the group/gate (required)"
+
 bd heartbeat
   use: "heartbeat <id>"
   aliases: ["hb"]
@@ -3415,9 +3512,17 @@ bd heartbeat
     | cross-machine claim visibility rides the issue's status and assignee, which do
     | commit.
     |
+    | A heartbeat sets the expiry to now plus the lease length it is given: --ttl, or
+    | the default without it. The length is per call, so a worker that claimed with
+    | --ttl 2h passes --ttl 2h on every heartbeat; a heartbeat without it resets the
+    | expiry to now plus the default length, which may be shorter or longer than the
+    | --ttl the claim was armed with.
+    |
     | Examples:
     |   bd heartbeat bd-123
     |   bd hb bd-123
+    |   bd heartbeat --ttl 2h bd-123
+  flag --ttl type=duration default="0s" usage="The refreshed lease expires this long from now (a Go duration such as 30m or 2h) instead of after the default lease length. The length is per call: a heartbeat without --ttl resets the expiry to now plus the default length, even on a claim armed with a longer --ttl, so pass it on every heartbeat. Refused on a remote bd serve backend"
 
 bd help
   use: "help [command]"
@@ -3803,6 +3908,7 @@ bd init
   flag --force type=bool default="false" usage="Deprecated alias for --reinit-local. Bypasses only the LOCAL data-safety guard; does NOT authorize remote divergence or recreating a missing server-mode database (see 'bd help init-safety')."
   flag --from-jsonl type=bool default="false" usage="Import issues from configured import.path; refuses remote history unless --discard-remote authorizes replacement"
   flag --init-if-missing type=bool default="false" usage="If the workspace is already initialized, skip init and exit 0 instead of failing (idempotent init for scaffolds)"
+  flag --inject-agents-md type=bool default="false" usage="Inject bd-usage block (marker-delimited <!-- bd:start --> ... <!-- bd:end -->) into CLAUDE.md AND AGENTS.md (idempotent; replaces existing block in place). Pattern borrowed from ghist init (bda-r2r)."
   flag --mysql-database type=string default="" hidden usage="Legacy MySQL database (removed backend compatibility only)"
   flag --mysql-url type=string default="" hidden usage="Legacy MySQL connection URL (removed backend compatibility only)"
   flag --no-adopt type=bool default="false" usage="Never derive a Dolt remote from git origin: no probe, no clone, no remote wiring (also BD_NO_REMOTE_ADOPT=1)"
@@ -4170,6 +4276,39 @@ bd label add
   long:
     | Add labels to issues. Issue IDs come first; the final argument is the label. Pass multiple labels comma-separated: bd label add bd-123 label1,label2
 
+bd label define
+  use: "define <label> [--description <text>]"
+  short: "Declare a label in the curated vocabulary registry"
+  hidden: false
+  runnable: true
+  long:
+    | Declare a label in the opt-in curated vocabulary registry.
+    |
+    | Defining a label changes nothing about what label a caller may write by
+    | itself. Whether an UNDEFINED label is accepted silently, warned about, or
+    | refused on an interactive write (create, update, label add, tag, quick) is
+    | controlled by:
+    |
+    |   bd config set labels.vocabulary open      # default: no behavior change
+    |   bd config set labels.vocabulary warn      # write proceeds, warns on stderr
+    |   bd config set labels.vocabulary enforce   # write is refused
+    |
+    | Defining a label that collides with an already-defined label under a
+    | DIFFERENT case ("Backend" when "backend" is defined) is refused, naming the
+    | existing spelling: this registry never holds two case-variant spellings of
+    | the same word. It does not fold labels already stored on issues in a
+    | different case -- use 'bd label rename' for that.
+  flag --description type=string default="" usage="Optional description of what this label means"
+
+bd label defined
+  use: "defined"
+  short: "List the curated label vocabulary"
+  hidden: false
+  runnable: true
+  long:
+    | List every label declared in the opt-in curated vocabulary registry,
+    | with its description and how many issues currently carry it.
+
 bd label list
   use: "list [issue-id]"
   short: "List labels for an issue"
@@ -4209,6 +4348,20 @@ bd label rename
   long:
     | Rename a label everywhere it appears. An issue that already carries the new label keeps it and drops the old one instead of erroring - a merge, reported honestly (the write path measures merged from what the insert actually affected, never from a snapshot check, so its count is correct under concurrent writes). Pass --dry-run to preview the blast radius (a count and the first issues) without writing anything; the preview's merged count is a plain snapshot intersection of two separate reads, so treat it as an estimate, not the number the rename itself will report.
   flag --dry-run type=bool default="false" usage="Preview the blast radius without renaming anything (merged count is a snapshot intersection, not authoritative - see --help)"
+
+bd label undefine
+  use: "undefine <label>"
+  short: "Remove a label from the curated vocabulary registry"
+  hidden: false
+  runnable: true
+  long:
+    | Remove a label from the opt-in curated vocabulary registry.
+    |
+    | Matches case-insensitively (only one spelling of a label can ever be
+    | defined). Undefining a label that is not currently defined is an error.
+    |
+    | This does not touch any issue that carries the label -- it only affects
+    | future labels.vocabulary=warn/enforce checks.
 
 bd linear
   use: "linear"
@@ -4577,10 +4730,35 @@ bd memories
   long:
     | List all memories, or search by keyword.
     |
+    | By default, memories whose fact validity window has expired are hidden
+    | (policy=hide or policy=delete) or marked EXPIRED (policy=notify).
+    |
+    | Flags:
+    |   --include-expired   show every memory, including those past valid_until
+    |   --gc                garbage-collect: delete memories with expire-policy=delete
+    |                       whose valid_until is in the past
+    |   --gc-plan           emit a JSON plan of GC candidates without deleting (mutex with --gc)
+    |   --gc-only=CSV       allowlist of keys to delete with --gc (skip everything else)
+    |
+    | Consent flow (recommended):
+    |   bd memories --gc-plan                       # JSON of expired/policy=delete memories
+    |   # orchestrator (e.g. Claude AskUserQuestion) curates the keys
+    |   bd memories --gc --gc-only=key1,key2        # delete ONLY the curated subset
+    |
     | Examples:
     |   bd memories              # list all memories
     |   bd memories dolt         # search for memories about dolt
     |   bd memories "race flag"  # search for a phrase
+    |   bd memories --include-expired
+    |   bd memories --gc-plan
+    |   bd memories --gc --gc-only=stale-1,stale-2
+  flag --gc type=bool default="false" usage="Delete expired memories with expire-policy=delete (combine with --gc-only to curate)"
+  flag --gc-only type=string default="" usage="Comma-separated allowlist of memory keys; when combined with --gc, deletes ONLY items in this list (fork-only)"
+  flag --gc-plan type=bool default="false" usage="Emit a JSON plan of the expired memories that --gc WOULD delete, without modifying anything (mutex with --gc, fork-only)"
+  flag --include-expired type=bool default="false" usage="Include memories whose fact validity window has expired"
+  flag --no-memory-backup type=bool default="false" usage="Skip pre-delete JSONL backup written to .beads/.gc-memory-backup-<unix>.jsonl (fork-only — backup is on by default)"
+  flag --scope type=string default="" usage="Filter memories by scope (exact match on Scope field). Fork-only."
+  flag --tag type=stringSlice default="[]" usage="Filter memories by tag (repeatable; AND-semantic — memory must have ALL listed tags). Fork-only."
 
 bd merge-slot
   use: "merge-slot"
@@ -5934,6 +6112,13 @@ bd prune
     | --ignore-references to override (e.g., when bulk-decommissioning a
     | retired label across the rig).
     |
+    | Also skips closed beads a live bead still depends on through a parent-child,
+    | tracks or blocks edge: a closed epic whose child is still open, a closed bead
+    | a live convoy tracks, a closed blocker of a live bead. Live means any status
+    | that is not done. When any are held back, --json reports the count as
+    | live_dependent_skipped. --ignore-references does not turn this off; to remove
+    | such a bead on purpose use `bd delete`.
+    |
     | To delete closed ephemeral beads (wisps, transient molecules) use
     | `bd purge` instead.
     |
@@ -6176,6 +6361,7 @@ bd ready
   flag --pretty type=bool default="true" usage="Display issues in a tree format with status/priority symbols"
   flag --priority -p type=int default="0" usage="Filter by priority"
   flag --sort -s type=string default="priority" usage="Sort policy: priority (default), hybrid, oldest"
+  flag --ttl type=duration default="0s" usage="With --claim: the claim's lease expires this long from now (a Go duration such as 30m or 2h) instead of after the default lease length. Each bd heartbeat resets the expiry to now plus its own --ttl, or the default length without one, so pass the same --ttl on every heartbeat. A re-claim of an issue you already hold leaves its lease unchanged, and a wisp has no lease. Refused on a remote bd serve backend"
   flag --type -t type=string default="" usage="Filter by issue type (task, bug, feature, epic, decision, merge-request). Aliases: mr→merge-request, feat→feature, mol→molecule, dec/adr→decision"
   flag --unassigned -u type=bool default="false" usage="Show only unassigned issues"
 
@@ -6212,6 +6398,11 @@ bd reclaim
     | least this long ago are reclaimed, so a worker briefly paused (GC, clock skew)
     | is not robbed of live work. Run it from a supervisor on a timer with a window
     | of roughly 2× the claim TTL.
+    |
+    | --dry-run lists the leases a sweep would revert and changes nothing: it applies
+    | the same grace window, scope filters and replica guard to the same snapshot, so
+    | the list is what a real run with the same flags would revert at that moment.
+    | Nothing is written, recorded or committed, and no hook fires.
     |
     | By default reclaim covers every stale lease THIS replica granted. The scope
     | filters below narrow it further, using the same label surface claiming is
@@ -6253,6 +6444,7 @@ bd reclaim
     |   bd reclaim                       # default grace window (2× the lease TTL)
     |   bd reclaim --older-than 10m      # reclaim leases expired >10m ago
     |   bd reclaim --older-than 0s       # reclaim every currently-expired lease
+    |   bd reclaim --dry-run             # list what a sweep would revert, change nothing
     |   bd reclaim --label lane-a        # only this machine's claim partition
     |   bd reclaim --label-any lane-a,lane-b --exclude-label pinned
     |   bd reclaim --assignee zelda --assignee epona   # only these workers' leases
@@ -6260,11 +6452,12 @@ bd reclaim
     |   bd reclaim --any-replica         # also reap leases granted by a departed replica
   flag --any-replica type=bool default="false" usage="Also reclaim leases granted by ANOTHER replica (unsafe unless that replica is gone; see 'Replicas and leases')"
   flag --assignee -a type=stringSlice default="[]" usage="Only reclaim leases held by these assignees (repeatable)"
+  flag --dry-run type=bool default="false" usage="List the leases a sweep would revert and change nothing"
   flag --exclude-label type=stringSlice default="[]" usage="Never reclaim issues carrying ANY of these labels"
   flag --id type=stringSlice default="[]" usage="Only reclaim these issue IDs (repeatable)"
   flag --label -l type=stringSlice default="[]" usage="Only reclaim issues with ALL these labels (AND). Can combine with --label-any"
   flag --label-any type=stringSlice default="[]" usage="Only reclaim issues with AT LEAST ONE of these labels (OR). Can combine with --label"
-  flag --older-than type=duration default="10m0s" usage="Only reclaim leases that expired at least this long ago (grace window)"
+  flag --older-than type=duration default="8h0m0s" usage="Only reclaim leases that expired at least this long ago (grace window)"
 
 bd recompute-blocked
   use: "recompute-blocked"
@@ -6310,9 +6503,27 @@ bd remember
     | in every session without manual loading.
     |
     | The positional arg is the memory CONTENT (the key is auto-generated from it
-    | unless --key is given). As a convenience, if the arg is a bare key naming an
-    | existing memory, it is RECALLED instead of stored (same as 'bd recall');
-    | a bare key naming nothing is refused. Use --key to store slug-like content.
+    | unless --key is given). As a convenience (upstream #4545), if the arg is a bare
+    | key naming an existing memory, it is RECALLED instead of stored (same as
+    | 'bd recall'); a bare key naming nothing is refused. Use --key to store
+    | slug-like content.
+    |
+    | Fact validity windows (mempalace pattern):
+    |   --valid-for=<dur>       memory expires <dur> from now (e.g. 30d, 2w, 1y, 72h)
+    |   --valid-until=<date>    memory expires at absolute date (YYYY-MM-DD or RFC3339)
+    |   --expire-policy=<p>     what happens after expiry: hide|notify|delete (default: hide)
+    |
+    |   hide    — hidden from default 'bd memories' listings; use --include-expired to see
+    |   notify  — still listed, but marked EXPIRED next to the key
+    |   delete  — hidden from listings and removed by 'bd memories --gc'
+    |
+    | Auto-key dedup (fork-only, on by default):
+    |   When --key is NOT given, the new insight is fingerprinted (lowercase,
+    |   punctuation-stripped, whitespace-collapsed) and compared against every
+    |   existing memory. If a fingerprint match is found, the existing key is
+    |   reused — preventing sibling keys for content that differs only in
+    |   punctuation, case, or wording-equivalent rephrasing. Pass --no-dedup
+    |   to disable and always create a new key from slugify.
     |
     | Corpus budget (opt-in, off by default): set the memories.budget-chars config
     | key to a byte ceiling for the whole memory corpus (sum of len(key)+len(content)).
@@ -6326,9 +6537,21 @@ bd remember
     |   bd remember "always run tests with -race flag"
     |   bd remember "Dolt phantom DBs hide in three places" --key dolt-phantoms
     |   bd remember "auth module uses JWT not sessions" --key auth-jwt
+    |   bd remember "feature flag X enabled for beta" --valid-for=30d
+    |   bd remember "TLS cert expires" --valid-until=2026-12-31 --expire-policy=notify
+    |   bd remember "temp workaround for upstream bug" --valid-for=2w --expire-policy=delete
+    |   bd remember "always run tests with -race"            # deduped onto first entry
+    |   bd remember "always run tests with -race"  --no-dedup  # creates a sibling key
     |   bd remember dolt-phantoms        # bare existing key: reads it (= bd recall)
+  flag --expire-policy type=string default="" usage="What to do after expiration: hide (default), notify, delete"
   flag --force type=bool default="false" usage="Store even when the write would cross the memories.budget-chars corpus budget (no effect when the budget is unset)"
   flag --key type=string default="" usage="Explicit key for the memory (auto-generated from content if not set). If a memory with this key already exists, it will be updated in place"
+  flag --no-dedup type=bool default="false" usage="Disable fork-only auto-key content dedup (always create a new key from slugify even if normalized content matches an existing memory)"
+  flag --no-provenance type=bool default="false" usage="Disable fork-only provenance capture (CLAUDE_SESSION_ID + git HEAD + cwd) on bd remember"
+  flag --scope type=string default="" usage="Scope label for the memory (fork-only). Common values: machine, project, global"
+  flag --tag type=stringSlice default="[]" usage="Tag the memory (repeatable; fork-only). Example: --tag=machine:mdp-home --tag=project:beads"
+  flag --valid-for type=string default="" usage="Relative validity window for this memory (e.g. 30d, 2w, 1y, 72h). Mutually exclusive with --valid-until."
+  flag --valid-until type=string default="" usage="Absolute expiration timestamp (YYYY-MM-DD or RFC3339). Mutually exclusive with --valid-for."
 
 bd rename
   use: "rename <old-id> <new-id>"
@@ -6768,7 +6991,7 @@ bd set-state
     |
     | This command:
     | 1. Creates an event bead recording the state change (source of truth)
-    | 2. Removes any existing label for the dimension
+    | 2. Removes every label of the dimension (each label starting with <dimension>:)
     | 3. Adds the new dimension:value label (fast lookup cache)
     |
     | State labels follow the convention <dimension>:<value>, for example:
@@ -6859,8 +7082,9 @@ bd show
   flag --as-of type=string default="" usage="Show issue as it existed at a specific commit hash or branch (requires Dolt; commit hashes must be the full 32-character hash from 'bd history', not a prefix)"
   flag --brief-deps type=bool default="false" usage="Reduce each dependency to its identity fields in JSON output (--json only; drops description, design, notes and acceptance criteria)"
   flag --children type=bool default="false" usage="Show only the children of this issue"
-  flag --comments-tail type=int default="0" usage="Render only the last N comments in text output, preceded by one elision line naming how many older ones were hidden (text output only; 0, the default, renders every comment unchanged; N must be >= 0)"
+  flag --comments-tail type=int default="0" usage="Render only the last N comments in text output, preceded by one elision line naming how many older ones were hidden (text output only, except that with --head it also sets how many comments --json carries; 0 renders every comment unchanged and is the default without --head; N must be >= 0)"
   flag --current type=bool default="false" usage="Show the currently active issue (in-progress, hooked, or last touched)"
+  flag --head type=bool default="false" usage="Show a short view of a long issue: the last 1 KB of the notes in place of the description, design, notes and acceptance criteria, and the last 3 comments (--comments-tail N changes the count), followed by one line naming what was withheld; the header, labels, metadata and dependency lists print as usual, and a comment is never cut. With --json the same subset is one object per issue: description, design and acceptance_criteria are absent, notes is the last 1 KB, comments holds the newest bodies, each dependency is reduced as by --brief-deps, and a withheld object counts what was left out (cannot be combined with --short, --long, --refs, --children, --thread, --as-of, --watch or --include-comments)"
   flag --id type=stringArray default="[]" usage="Issue ID (use for IDs that look like flags, e.g., --id=gt--xyz)"
   flag --include-comments type=bool default="false" usage="Stream full comment bodies in JSON output (--json only; may be slow on issues with many comments). Without it the comments field is absent entirely, not truncated: an issue with comments carries comment_count and comments_omitted=true, so check those before reading an absent comments field as none."
   flag --include-dependents type=bool default="false" usage="Stream full dependent issues in JSON output (--json only; may be slow on hub beads)"
@@ -6870,6 +7094,87 @@ bd show
   flag --short type=bool default="false" usage="Show compact one-line output per issue"
   flag --thread type=bool default="false" usage="Show full conversation thread (for messages)"
   flag --watch -w type=bool default="false" usage="Watch for changes and auto-refresh display"
+
+bd snapshot
+  use: "snapshot"
+  short: "Quick dashboard: in_progress + recent closed + recent created (fork-only)"
+  group: "views"
+  hidden: false
+  runnable: true
+  long:
+    | Quick dashboard for fast session orientation. Shows three sections:
+    |   - IN PROGRESS: issues currently claimed (capped, sorted by start time desc)
+    |   - RECENT CLOSED: closed within --window-hours (default 24h)
+    |   - RECENT CREATED: created within --window-hours (default 24h)
+    |   - STATS: total counts by status + priority breakdown for open
+    |
+    | Examples:
+    |   bd snapshot                     # default: 24h window, 10 per section
+    |   bd snapshot --window-hours 168  # last week
+    |   bd snapshot --cap 25            # show up to 25 per section
+    |   bd snapshot --json              # structured output for orchestration
+    |
+    | Fork-only — bda-c7h.
+  flag --cap -n type=int default="10" usage="Maximum issues per section"
+  flag --window-hours -w type=int default="24" usage="Time window in hours for recent closed/created sections"
+
+bd spool
+  use: "spool"
+  short: "Manage the offline write spool"
+  group: "maint"
+  hidden: false
+  runnable: false
+  long:
+    | Manage the offline write-spool (.beads/spool/).
+    |
+    | The spool buffers bd write commands (create/update/note/close) when Dolt is
+    | temporarily unreachable. Entries are replayed automatically at the start of
+    | the next bd command (MaybeDrain), or you can trigger a drain manually.
+    |
+    | Subcommands:
+    |   status   Show queue depth, oldest entry, and disk usage
+    |   drain    Force-drain the spool now (replay all pending entries)
+    |   requeue  Move dead-letter entries back into the queue
+    |   clear    Wipe the spool (requires --confirm)
+
+bd spool clear
+  use: "clear"
+  short: "Wipe the spool (requires --confirm)"
+  hidden: false
+  runnable: true
+  long:
+    | Clear all pending spool entries. This permanently discards any queued writes
+    | that have not yet been replayed into Dolt. Use with caution.
+    |
+    | You must pass --confirm to proceed.
+  flag --confirm type=bool default="false" usage="Required: confirms you want to permanently discard pending spool entries"
+
+bd spool drain
+  use: "drain"
+  short: "Force-drain the spool now (replay all pending entries into Dolt)"
+  hidden: false
+  runnable: true
+
+bd spool requeue
+  use: "requeue"
+  short: "Move dead-letter entries back into the live queue (--op-id <id> | --all)"
+  hidden: false
+  runnable: true
+  long:
+    | Requeue dead-lettered spool entries for another replay attempt.
+    |
+    | Use this after fixing the condition that dead-lettered them (e.g. a
+    | misclassified transient error, or a constraint conflict resolved server-side).
+    | Entries re-enter queue.jsonl with a reset attempt counter and replay on the
+    | next drain. Invalid entries stay in the dead-letter file.
+  flag --all type=bool default="false" usage="Requeue every valid dead-letter entry"
+  flag --op-id type=string default="" usage="Requeue the single dead-letter entry with this op_id"
+
+bd spool status
+  use: "status"
+  short: "Show spool queue depth, oldest entry timestamp, and disk usage"
+  hidden: false
+  runnable: true
 
 bd sql
   use: "sql <query>"
@@ -7409,13 +7714,14 @@ bd update
   flag --persistent type=bool default="false" usage="Mark issue as persistent (promote wisp to regular issue)"
   flag --priority -p type=string default="" usage="Priority (0-4 or P0-P4, 0=highest)"
   flag --remove-label type=stringSlice default="[]" usage="Remove labels (repeatable)"
-  flag --session type=string default="" usage="Claude Code session ID for status=closed (or set CLAUDE_SESSION_ID env var)"
+  flag --session type=string default="" usage="Claude Code session ID for status=closed (or set CLAUDE_SESSION_ID or CLAUDE_CODE_SESSION_ID env var)"
   flag --set-labels type=stringSlice default="[]" usage="Set labels, replacing all existing (repeatable)"
   flag --set-metadata type=stringArray default="[]" usage="Set metadata key=value (repeatable, e.g., --set-metadata team=platform)"
   flag --spec-id type=string default="" usage="Link to specification document"
   flag --status -s type=string default="" usage="New status"
   flag --stdin type=bool default="false" annotations={cobra_annotation_mutually_exclusive=["stdin body-file" "stdin description-file" "stdin description" "stdin body" "stdin message"]} usage="Read description from stdin (alias for --body-file -)"
   flag --title type=string default="" usage="New title"
+  flag --ttl type=duration default="0s" usage="With --claim: the claim's lease expires this long from now (a Go duration such as 30m or 2h) instead of after the default lease length. Each bd heartbeat resets the expiry to now plus its own --ttl, or the default length without one, so pass the same --ttl on every heartbeat. A re-claim of an issue you already hold leaves its lease unchanged, and a wisp has no lease. Refused on a remote bd serve backend"
   flag --type -t type=string default="" usage="New type (bug|feature|task|epic|chore|decision|spike|story|milestone); custom types require types.custom config; aliases: enhancement/feat→feature, dec/adr→decision"
   flag --unset-metadata type=stringArray default="[]" usage="Remove metadata key (repeatable, e.g., --unset-metadata team)"
 

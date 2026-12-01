@@ -254,7 +254,8 @@ func (o *issueOperations) Update(ctx context.Context, request publicops.UpdateRe
 		// Candidates are what the patch would WRITE (removal wins).
 		if err := checkLabelVocabularyForGuardedWrite(ctx, uw, storageissueops.GuardedLabelPatchCandidates(
 			attempt.Patch.Labels.Replace.Set, attempt.Patch.Labels.Replace.Value,
-			attempt.Patch.Labels.Add, attempt.Patch.Labels.Remove)); err != nil {
+			attempt.Patch.Labels.Add, attempt.Patch.Labels.Remove,
+			attempt.Patch.Labels.RemovePrefixes)); err != nil {
 			return publicops.UpdateResult{}, "", err
 		}
 		// ActorMatches (not a verbatim compare, ga-v2k49): a holder re-claiming
@@ -387,17 +388,18 @@ func updateSpec(request publicops.UpdateRequest) (domain.UpdateSpec, error) {
 		setLabels = &labels
 	}
 	return domain.UpdateSpec{
-		Fields:            fields,
-		Claim:             request.Claim,
-		ForceClaimBlocked: request.ForceClaimBlocked,
-		ExpectedVersion:   request.ExpectedVersion,
-		ExpectedAssignee:  request.ExpectedAssignee,
-		ExpectedStatus:    statusPointer(request.ExpectedStatus),
-		Persistence:       persistence,
-		AddLabels:         append([]string(nil), patch.Labels.Add...),
-		RemoveLabels:      append([]string(nil), patch.Labels.Remove...),
-		SetLabels:         setLabels,
-		Reparent:          fieldStringPointer(patch.ParentID),
+		Fields:              fields,
+		Claim:               request.Claim,
+		ForceClaimBlocked:   request.ForceClaimBlocked,
+		ExpectedVersion:     request.ExpectedVersion,
+		ExpectedAssignee:    request.ExpectedAssignee,
+		ExpectedStatus:      statusPointer(request.ExpectedStatus),
+		Persistence:         persistence,
+		AddLabels:           append([]string(nil), patch.Labels.Add...),
+		RemoveLabels:        append([]string(nil), patch.Labels.Remove...),
+		RemoveLabelPrefixes: append([]string(nil), patch.Labels.RemovePrefixes...),
+		SetLabels:           setLabels,
+		Reparent:            fieldStringPointer(patch.ParentID),
 	}, nil
 }
 

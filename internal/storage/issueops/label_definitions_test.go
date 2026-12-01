@@ -137,3 +137,23 @@ func TestUndefineLabelInTx_FoldsInGoNotSQL(t *testing.T) {
 		t.Errorf("unmet SQL expectations (a LOWER()-in-SQL query, or a raw-cased needle, would not match): %v", err)
 	}
 }
+
+// TestGuardedLabelPatchCandidatesHonorsRemovePrefixes pins the vocabulary
+// guard to ApplyLabelPatch's order (bda-tfok.4.7): prefix removal runs on the
+// replaced set before Add, so a Replace entry it drops is never written and
+// must not be judged, while an Add entry matching the prefix still lands.
+func TestGuardedLabelPatchCandidatesHonorsRemovePrefixes(t *testing.T) {
+	got := GuardedLabelPatchCandidates(true, []string{"legacy:x", "keep"}, nil, nil, []string{"legacy:"})
+	if strings.Join(got, ",") != "keep" {
+		t.Fatalf("replace candidates = %v, want [keep]", got)
+	}
+	defs := []types.LabelDefinition{{Label: "keep"}}
+	if err := CheckLabelVocabularyAgainst(defs, got); err != nil {
+		t.Fatalf("replace [legacy:x keep] minus prefix legacy: refused under enforce: %v", err)
+	}
+
+	got = GuardedLabelPatchCandidates(false, nil, []string{"legacy:y"}, nil, []string{"legacy:"})
+	if strings.Join(got, ",") != "legacy:y" {
+		t.Fatalf("add candidates = %v, want [legacy:y] (an Add lands after prefix removal)", got)
+	}
+}

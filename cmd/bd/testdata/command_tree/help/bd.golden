@@ -15,6 +15,7 @@ Working With Issues:
   delete            Delete one or more issues and clean up references
   edit              Edit an issue field in $EDITOR
   gate              Manage async coordination gates
+  group             Gate or release a group of issues with one deferred gate
   heartbeat         Refresh the lease on an issue you hold in_progress
   label             Manage issue labels
   link              Link two issues with a dependency
@@ -38,11 +39,13 @@ Working With Issues:
   update            Update one or more issues
 
 Views & Reports:
+  cohort            Show all issues related to <id> via graph traversal (fork-only)
   count             Count issues matching filters
   diff              Show changes between two commits or branches
   find-duplicates   Find semantically similar issues using text analysis or AI
   history           Show version history for an issue
   lint              Check issues for missing template sections
+  snapshot          Quick dashboard: in_progress + recent closed + recent created (fork-only)
   stale             Show stale issues (not updated recently)
   status            Show issue database overview and statistics
   statuses          List valid issue statuses
@@ -106,6 +109,7 @@ Maintenance:
   recompute-blocked Recompute is_blocked for all issues (repairs stale flags after a pull)
   rename-prefix     Rename the issue prefix for all issues in the database
   rules             Audit and compact Claude rules
+  spool             Manage the offline write spool
   sql               Execute raw SQL against the beads database
   upgrade           Check and manage bd version upgrades
   worktree          Manage git worktrees for parallel development

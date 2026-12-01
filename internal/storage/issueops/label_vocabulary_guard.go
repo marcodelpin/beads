@@ -98,10 +98,13 @@ func CheckLabelVocabularyAgainst(defs []types.LabelDefinition, candidates []stri
 		storage.ErrValidation, strings.Join(quoted, ", "), LabelsVocabularyConfigKey)
 }
 
-// guardedLabelPatchCandidates lists the labels a LabelPatch would WRITE:
+// GuardedLabelPatchCandidates lists the labels a LabelPatch would WRITE:
 // Replace's starting set and Add, minus Remove (removal wins, so a label
 // named in both Add and Remove never lands and must not be judged).
-func GuardedLabelPatchCandidates(replaceSet bool, replace, add, remove []string) []string {
+// removePrefixes mirrors ApplyLabelPatch's order: prefix removal runs on the
+// replaced set BEFORE Add, so a Replace entry matching a removed prefix never
+// lands and is not judged, while an Add entry matching one still lands and is.
+func GuardedLabelPatchCandidates(replaceSet bool, replace, add, remove, removePrefixes []string) []string {
 	if !replaceSet && len(add) == 0 {
 		return nil
 	}
@@ -111,6 +114,9 @@ func GuardedLabelPatchCandidates(replaceSet bool, replace, add, remove []string)
 	}
 	var candidates []string
 	for _, label := range replace {
+		if hasAnyLabelPrefix(label, removePrefixes) {
+			continue
+		}
 		if _, dropped := removing[label]; !dropped {
 			candidates = append(candidates, label)
 		}

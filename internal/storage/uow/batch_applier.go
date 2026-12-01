@@ -373,7 +373,8 @@ func (r *uowApplyRun) runUpdate(ctx context.Context, request publicops.UpdateReq
 	// same guarded-verb check as issueOperations.Update.
 	if err := checkLabelVocabularyForGuardedWrite(ctx, r.uw, storageissueops.GuardedLabelPatchCandidates(
 		request.Patch.Labels.Replace.Set, request.Patch.Labels.Replace.Value,
-		request.Patch.Labels.Add, request.Patch.Labels.Remove)); err != nil {
+		request.Patch.Labels.Add, request.Patch.Labels.Remove,
+		request.Patch.Labels.RemovePrefixes)); err != nil {
 		return publicops.UpdateResult{}, err
 	}
 	// ActorMatches (not a verbatim compare, ga-v2k49): see the identical

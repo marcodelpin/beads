@@ -166,7 +166,8 @@ func executeUpdate(ctx context.Context, tx *sql.Tx, request publicops.UpdateRequ
 	// untouched. Candidates are what the patch would WRITE (removal wins).
 	if err := checkLabelVocabularyForGuardedWriteInTx(ctx, tx, GuardedLabelPatchCandidates(
 		attempt.Patch.Labels.Replace.Set, attempt.Patch.Labels.Replace.Value,
-		attempt.Patch.Labels.Add, attempt.Patch.Labels.Remove)); err != nil {
+		attempt.Patch.Labels.Add, attempt.Patch.Labels.Remove,
+		attempt.Patch.Labels.RemovePrefixes)); err != nil {
 		return publicops.UpdateResult{}, nil, err
 	}
 	// The plane restriction is resolved HERE, inside the update's own
